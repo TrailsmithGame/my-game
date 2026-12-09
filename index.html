@@ -1,0 +1,2979 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>TrailsmithGame</title>
+<meta name="description" content="TrailsmithGame: 2D игра в браузере. Исследуй бесконечный мир, руби деревья, добывай руду, охоться на животных и переплывай реки. Играй с телефона или компьютера.">
+<meta property="og:title" content="TrailsmithGame">
+<meta property="og:description" content="2D игра в браузере: исследуй мир, добывай ресурсы, охоться и плавай.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#1d3a1d">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%233f8f3a'/%3E%3Crect x='20' y='16' width='24' height='34' rx='8' fill='%23b8742f'/%3E%3Crect x='20' y='16' width='24' height='14' rx='7' fill='%23d58c3f'/%3E%3Crect x='28' y='28' width='8' height='6' rx='1' fill='%23f3d27a'/%3E%3C/svg%3E">
+<style>
+  html, body { margin: 0; height: 100%; background: #1d3a1d; overflow: hidden; }
+  canvas { position: fixed; left: 0; top: 0; display: block; width: 100vw; height: 100vh; touch-action: none; user-select: none; -webkit-user-select: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  let W = 0, H = 0, DPR = 1, TS = 48, TH = 34, S = 1;
+  const TILT = 0.7;           // наклон камеры (меньше = сильнее наклон)
+  const SEED = 12345;         // поменяйте число, и мир будет другим
+  let nowS = 0;               // текущее время в секундах
+
+  // ---------- Настройки инструментов ----------
+  // hits = какие объекты этот инструмент может добывать
+  const MAX_HITS = { tree: 4, rock: 5, iron: 6, coal: 6 };          // сколько ударов нужно
+  const DROPS = { tree: ['wood', 3], rock: ['stone', 2], iron: ['iron', 2], coal: ['coal', 2] };
+  const ITEMS = {
+    wood:  { name: 'Дерево', color: '#9b6a35' },
+    stone: { name: 'Камень', color: '#a2a9b3' },
+    iron:  { name: 'Железная руда', color: '#d99468' },
+    coal:  { name: 'Уголь',  color: '#3a3a42' },
+    beef:    { name: 'Говядина', color: '#c0524a' },
+    mutton:  { name: 'Баранина', color: '#d9807a' },
+    chicken: { name: 'Курятина', color: '#e8b79a' },
+    wool:    { name: 'Шерсть',   color: '#f1f1ee' },
+    feather: { name: 'Перо',     color: '#cfd8e3' },
+    plank:   { name: 'Доски',    color: '#c8964f' },
+    stick:   { name: 'Палки',    color: '#8a5a2b' },
+    torch:   { name: 'Факелы',   color: '#f2a33a' },
+  };
+  const REACH = 0.6;          // как близко надо стоять к объекту
+  const HIT_COOLDOWN = 0.4;   // пауза между ударами (сек)
+  const SWING_TIME = 0.28;
+
+  // ---------- Предметы и рецепты по мотивам Майнкрафта ----------
+  // ic = какой значок рисовать, c = основной цвет значка.
+  // Тут всё, что можно сделать из ресурсов, которые уже есть в игре:
+  // дерево, доски, палки, камень, железо (считаем слитками), уголь и шерсть.
+  const WOOD = '#c8964f', WOOD_D = '#8a5a2b', STN = '#a2a9b3', BRK = '#9097a1', FE = '#d3d8df', CL = '#2f3138';
+  const addI = (id, name, ic, c, o) => { ITEMS[id] = Object.assign({ name, color: c, ic, c }, o || {}); };
+  // основа
+  addI('chest', 'Сундук', 'cube', '#a8742f', { pat: 'planks', deco: 'chest' });
+  addI('furnace', 'Печь', 'cube', STN, { pat: 'bricks', deco: 'furnace' });
+  addI('smoker', 'Коптильня', 'cube', '#9b6a35', { pat: 'planks', deco: 'furnace' });
+  addI('smith', 'Кузнечный стол', 'cube', '#7d6a55', { pat: 'planks', deco: 'smith' });
+  addI('cutter', 'Камнерез', 'cube', STN, { pat: 'plain', deco: 'cutter' });
+  addI('grind', 'Точило', 'grind', STN);
+  addI('bowl', 'Миска', 'bowl', WOOD);
+  addI('ladder', 'Лестница', 'ladder', WOOD_D);
+  addI('campfire', 'Костёр', 'campfire', WOOD_D);
+  addI('barrel', 'Бочка', 'barrel', '#9b6a35');
+  addI('composter', 'Компостер', 'composter', WOOD);
+  addI('lever', 'Рычаг', 'lever', STN);
+  addI('coalblock', 'Угольный блок', 'cube', CL, { pat: 'plain' });
+  // дерево
+  addI('wslab', 'Деревянная плита', 'slab', WOOD, { pat: 'planks' });
+  addI('wstairs', 'Деревянные ступени', 'stairs', WOOD, { pat: 'planks' });
+  addI('wfence', 'Забор', 'fence', WOOD);
+  addI('wgate', 'Калитка', 'gate', WOOD);
+  addI('wdoor', 'Деревянная дверь', 'door', WOOD);
+  addI('wtrap', 'Люк', 'trapdoor', WOOD);
+  addI('wbutton', 'Деревянная кнопка', 'button', WOOD);
+  addI('wplate', 'Деревянная нажимная плита', 'plate', WOOD);
+  addI('sign', 'Табличка', 'sign', WOOD);
+  addI('boat', 'Лодка', 'boat', WOOD);
+  addI('boatchest', 'Лодка с сундуком', 'boat', WOOD, { deco: 'chest' });
+  // камень
+  addI('sbricks', 'Каменные кирпичи', 'cube', BRK, { pat: 'bricks' });
+  addI('sslab', 'Каменная плита', 'slab', STN, { pat: 'plain' });
+  addI('sstairs', 'Каменные ступени', 'stairs', STN, { pat: 'plain' });
+  addI('swall', 'Каменная стена', 'wall', STN, { pat: 'plain' });
+  addI('bslab', 'Плита из кирпичей', 'slab', BRK, { pat: 'bricks' });
+  addI('bstairs', 'Ступени из кирпичей', 'stairs', BRK, { pat: 'bricks' });
+  addI('bwall', 'Стена из кирпичей', 'wall', BRK, { pat: 'bricks' });
+  addI('cbricks', 'Резные кирпичи', 'cube', BRK, { pat: 'plain', deco: 'carved' });
+  addI('sbutton', 'Каменная кнопка', 'button', STN);
+  addI('splate', 'Каменная нажимная плита', 'plate', STN);
+  // железо
+  addI('ironblock', 'Железный блок', 'cube', FE, { pat: 'plain', deco: 'shine' });
+  addI('nugget', 'Железный самородок', 'nugget', FE);
+  addI('bucket', 'Ведро', 'bucket', FE);
+  addI('shears', 'Ножницы', 'shears', FE);
+  addI('bars', 'Железная решётка', 'bars', FE);
+  addI('idoor', 'Железная дверь', 'door', FE, { metal: true });
+  addI('itrap', 'Железный люк', 'trapdoor', FE, { metal: true });
+  addI('iplate', 'Утяжелённая плита', 'plate', FE);
+  addI('rail', 'Рельсы', 'rail', FE);
+  addI('minecart', 'Вагонетка', 'minecart', FE);
+  addI('chestcart', 'Вагонетка с сундуком', 'minecart', FE, { deco: 'chest' });
+  addI('furncart', 'Вагонетка с печью', 'minecart', FE, { deco: 'furnace' });
+  addI('hoppercart', 'Вагонетка с воронкой', 'minecart', FE, { deco: 'hopper' });
+  addI('hopper', 'Воронка', 'hopper', '#6c737d');
+  addI('cauldron', 'Котёл', 'cauldron', '#4a4f58');
+  addI('anvil', 'Наковальня', 'anvil', '#5a6068');
+  addI('lantern', 'Фонарь', 'lantern', '#8b929c');
+  addI('chain', 'Цепь', 'chain', '#7a8190');
+  // броня
+  addI('ihelm', 'Железный шлем', 'helmet', FE);
+  addI('ichestp', 'Железный нагрудник', 'chestplate', FE);
+  addI('ilegs', 'Железные поножи', 'leggings', FE);
+  addI('iboots', 'Железные ботинки', 'boots', FE);
+  addI('shield', 'Щит', 'shield', WOOD);
+  // декор
+  addI('carpet', 'Ковёр', 'carpet', '#f1f1ee');
+  addI('bed', 'Кровать', 'bed', '#b8382f');
+  addI('banner', 'Знамя', 'banner', '#f1f1ee');
+  addI('painting', 'Картина', 'painting', WOOD_D);
+  addI('stand', 'Стойка для брони', 'stand', WOOD);
+  // то, что получается в печи
+  addI('ingot', 'Железный слиток', 'ingot', FE);
+  addI('steak', 'Жареная говядина', 'cooked', '#8a4a2a');
+  addI('cmutton', 'Жареная баранина', 'cooked', '#9a5a38');
+  addI('cchicken', 'Жареная курятина', 'cooked', '#c98a4a', { bone: true });
+  addI('charcoal', 'Древесный уголь', 'lump', '#3d332e');
+  // стартовые инструменты (теперь это обычные предметы, их можно убрать из ячеек)
+  addI('axe', 'Топор', 'oldtool', '#aeb5bf', { shape: 'axe' });
+  addI('pick', 'Кирка', 'oldtool', '#aeb5bf', { shape: 'pick' });
+  addI('knife', 'Нож', 'oldtool', '#d3d9e1', { shape: 'knife' });
+  // инструменты: дерево, камень, железо
+  for (const [p, adj, c] of [['w', 'Деревянн', WOOD], ['s', 'Каменн', STN], ['i', 'Железн', FE]]) {
+    addI(p + 'pick', adj + 'ая кирка', 'pick', c);
+    addI(p + 'axe', adj + 'ый топор', 'axe', c);
+    addI(p + 'shovel', adj + 'ая лопата', 'shovel', c);
+    addI(p + 'hoe', adj + 'ая мотыга', 'hoe', c);
+    addI(p + 'sword', adj + 'ый меч', 'sword', c);
+  }
+
+  // Рецепты: cat = вкладка, out = [предмет, сколько получится], in = [[предмет, сколько нужно], ...]
+  const CRAFT_TABS = [['base', 'Основа'], ['wood', 'Дерево'], ['stone', 'Камень'], ['iron', 'Железо'], ['armor', 'Броня'], ['decor', 'Декор']];
+  const RECIPES = [];
+  const R = (cat, out, n, ...ins) => RECIPES.push({ cat, out: [out, n], in: ins });
+  // основа
+  R('base', 'plank', 4, ['wood', 1]);
+  R('base', 'stick', 4, ['plank', 2]);
+  R('base', 'torch', 4, ['coal', 1], ['stick', 1]);
+  R('base', 'chest', 1, ['plank', 8]);
+  R('base', 'furnace', 1, ['stone', 8]);
+  R('base', 'bowl', 4, ['plank', 3]);
+  R('base', 'ladder', 3, ['stick', 7]);
+  R('base', 'campfire', 1, ['stick', 3], ['coal', 1], ['wood', 3]);
+  R('base', 'barrel', 1, ['plank', 6], ['wslab', 2]);
+  R('base', 'composter', 1, ['wslab', 7]);
+  R('base', 'smoker', 1, ['wood', 4], ['furnace', 1]);
+  R('base', 'smith', 1, ['ingot', 2], ['plank', 4]);
+  R('base', 'grind', 1, ['stick', 2], ['sslab', 1], ['plank', 2]);
+  R('base', 'cutter', 1, ['ingot', 1], ['stone', 3]);
+  R('base', 'lever', 1, ['stick', 1], ['stone', 1]);
+  R('base', 'coalblock', 1, ['coal', 9]);
+  R('base', 'coal', 9, ['coalblock', 1]);
+  // дерево
+  R('wood', 'wslab', 6, ['plank', 3]);
+  R('wood', 'wstairs', 4, ['plank', 6]);
+  R('wood', 'wfence', 3, ['plank', 4], ['stick', 2]);
+  R('wood', 'wgate', 1, ['stick', 4], ['plank', 2]);
+  R('wood', 'wdoor', 3, ['plank', 6]);
+  R('wood', 'wtrap', 2, ['plank', 6]);
+  R('wood', 'wbutton', 1, ['plank', 1]);
+  R('wood', 'wplate', 1, ['plank', 2]);
+  R('wood', 'sign', 3, ['plank', 6], ['stick', 1]);
+  R('wood', 'boat', 1, ['plank', 5]);
+  R('wood', 'boatchest', 1, ['boat', 1], ['chest', 1]);
+  // камень
+  R('stone', 'sbricks', 4, ['stone', 4]);
+  R('stone', 'sslab', 6, ['stone', 3]);
+  R('stone', 'sstairs', 4, ['stone', 6]);
+  R('stone', 'swall', 6, ['stone', 6]);
+  R('stone', 'bslab', 6, ['sbricks', 3]);
+  R('stone', 'bstairs', 4, ['sbricks', 6]);
+  R('stone', 'bwall', 6, ['sbricks', 6]);
+  R('stone', 'cbricks', 1, ['bslab', 2]);
+  R('stone', 'sbutton', 1, ['stone', 1]);
+  R('stone', 'splate', 1, ['stone', 2]);
+  // железо
+  R('iron', 'ironblock', 1, ['ingot', 9]);
+  R('iron', 'ingot', 9, ['ironblock', 1]);
+  R('iron', 'nugget', 9, ['ingot', 1]);
+  R('iron', 'ingot', 1, ['nugget', 9]);
+  R('iron', 'bucket', 1, ['ingot', 3]);
+  R('iron', 'shears', 1, ['ingot', 2]);
+  R('iron', 'bars', 16, ['ingot', 6]);
+  R('iron', 'idoor', 3, ['ingot', 6]);
+  R('iron', 'itrap', 1, ['ingot', 4]);
+  R('iron', 'iplate', 1, ['ingot', 2]);
+  R('iron', 'rail', 16, ['ingot', 6], ['stick', 1]);
+  R('iron', 'minecart', 1, ['ingot', 5]);
+  R('iron', 'chestcart', 1, ['minecart', 1], ['chest', 1]);
+  R('iron', 'furncart', 1, ['minecart', 1], ['furnace', 1]);
+  R('iron', 'hoppercart', 1, ['minecart', 1], ['hopper', 1]);
+  R('iron', 'hopper', 1, ['ingot', 5], ['chest', 1]);
+  R('iron', 'cauldron', 1, ['ingot', 7]);
+  R('iron', 'anvil', 1, ['ironblock', 3], ['ingot', 4]);
+  R('iron', 'lantern', 1, ['torch', 1], ['nugget', 8]);
+  R('iron', 'chain', 1, ['ingot', 1], ['nugget', 2]);
+  // броня
+  R('armor', 'ihelm', 1, ['ingot', 5]);
+  R('armor', 'ichestp', 1, ['ingot', 8]);
+  R('armor', 'ilegs', 1, ['ingot', 7]);
+  R('armor', 'iboots', 1, ['ingot', 4]);
+  R('armor', 'shield', 1, ['plank', 6], ['ingot', 1]);
+  // декор
+  R('decor', 'carpet', 3, ['wool', 2]);
+  R('decor', 'bed', 1, ['wool', 3], ['plank', 3]);
+  R('decor', 'banner', 1, ['wool', 6], ['stick', 1]);
+  R('decor', 'painting', 1, ['stick', 8], ['wool', 1]);
+  R('decor', 'stand', 1, ['stick', 6], ['sslab', 1]);
+  // инструменты (в своих вкладках, после остального)
+  for (const [p, m, cat] of [['w', 'plank', 'wood'], ['s', 'stone', 'stone'], ['i', 'ingot', 'iron']]) {
+    R(cat, p + 'pick', 1, [m, 3], ['stick', 2]);
+    R(cat, p + 'axe', 1, [m, 3], ['stick', 2]);
+    R(cat, p + 'shovel', 1, [m, 1], ['stick', 2]);
+    R(cat, p + 'hoe', 1, [m, 2], ['stick', 2]);
+    R(cat, p + 'sword', 1, [m, 2], ['stick', 1]);
+  }
+  const craftFlash = [];      // когда рецепт последний раз создали (для подсветки)
+
+  // ---------- Рюкзак: 32 ячейки, в одной стопке до 64 предметов ----------
+  const SLOT_COUNT = 32, STACK_MAX = 64;
+  const QN = 5, QBASE = SLOT_COUNT;                   // 5 быстрых ячеек: 3 снизу (клавиши 2-4) и 2 справа (клавиши 5-6)
+  const slots = new Array(SLOT_COUNT + QN).fill(null);   // 0..31 рюкзак, 32..36 быстрые ячейки; { item, n } или null
+  slots[QBASE] = { item: 'axe', n: 1 }; slots[QBASE + 1] = { item: 'pick', n: 1 }; slots[QBASE + 2] = { item: 'knife', n: 1 };
+  let bagSel = -1;                                    // выбранная ячейка (для показа названия)
+  function countItem(item, arr = slots) {
+    let n = 0;
+    for (const s of arr) if (s && s.item === item) n += s.n;
+    return n;
+  }
+  function totalItems() { return slots.reduce((a, s) => a + (s ? s.n : 0), 0); }
+  function putItem(arr, item, n) {                    // кладёт в массив ячеек, возвращает остаток
+    for (const s of arr) {
+      if (n <= 0) break;
+      if (s && s.item === item && s.n < STACK_MAX) { const a = Math.min(STACK_MAX - s.n, n); s.n += a; n -= a; }
+    }
+    for (let i = 0; i < Math.min(arr.length, SLOT_COUNT) && n > 0; i++) {
+      if (!arr[i]) { const a = Math.min(STACK_MAX, n); arr[i] = { item, n: a }; n -= a; }
+    }
+    return n;
+  }
+  function takeItem(arr, item, n) {                   // забирает: сначала из рюкзака, потом из быстрых ячеек
+    const order = [];
+    for (let i = Math.min(arr.length, SLOT_COUNT) - 1; i >= 0; i--) order.push(i);
+    for (let i = arr.length - 1; i >= SLOT_COUNT; i--) order.push(i);
+    for (const i of order) {
+      if (n <= 0) break;
+      const s = arr[i];
+      if (s && s.item === item) { const a = Math.min(s.n, n); s.n -= a; n -= a; if (s.n <= 0) arr[i] = null; }
+    }
+  }
+  const cloneSlots = arr => arr.map(s => s ? { item: s.item, n: s.n } : null);
+  function fitsAll(list, arr = slots) {               // поместятся ли все предметы из списка [[предмет, n], ...]
+    const tmp = cloneSlots(arr);
+    for (const [item, n] of list) if (putItem(tmp, item, n) > 0) return false;
+    return true;
+  }
+  function addItem(item, n) { putItem(slots, item, n); }
+  let fullAt = -9;
+  function noSpace() {
+    if (nowS - fullAt < 1.2) return;
+    fullAt = nowS;
+    floaters.push({ text: 'Рюкзак полон', x: hero.x, y: hero.y - 0.5, t: 0 });
+  }
+  function hasIngredients(r) { return r.in.every(([item, n]) => countItem(item) >= n); }
+  function canCraft(r) {
+    if (!hasIngredients(r)) return false;
+    const tmp = cloneSlots(slots);
+    for (const [item, n] of r.in) takeItem(tmp, item, n);
+    return fitsAll([r.out], tmp);
+  }
+  function craftRecipe(i) {
+    const r = RECIPES[i];
+    if (!canCraft(r)) { sfx('click'); return; }
+    for (const [item, n] of r.in) takeItem(slots, item, n);
+    addItem(r.out[0], r.out[1]);
+    craftFlash[i] = nowS;
+    sfx('pickup'); vibrate(false);
+  }
+  let selected = 0;           // выбранная ячейка: 0 = руки, 1-3 = нижние, 4-5 = правые (в slots это QBASE + selected - 1)
+  // Предметы-инструменты: [вид, сила удара]. Остальное в руке просто держится (факел светит, прочее - как руки)
+  const TOOL_OF = {
+    axe: ['axe', 1], waxe: ['axe', 1.5], saxe: ['axe', 2], iaxe: ['axe', 3],
+    pick: ['pick', 1], wpick: ['pick', 1.5], spick: ['pick', 2], ipick: ['pick', 3],
+    knife: ['weapon', 1], wsword: ['weapon', 2], ssword: ['weapon', 3], isword: ['weapon', 4],
+  };
+  const quickAt = i => slots[QBASE + i];
+  function toolInfo() {                               // что сейчас в руке
+    const s = selected > 0 ? quickAt(selected - 1) : null, id = s ? s.item : null, sp = id && TOOL_OF[id];
+    if (!sp) return { item: id, name: id ? ITEMS[id].name : 'Руки', hits: null, mobs: false, power: 1, shape: null };
+    return {
+      item: id, name: ITEMS[id].name, power: sp[1], head: ITEMS[id].c,
+      shape: sp[0] === 'weapon' ? 'knife' : sp[0],
+      hits: sp[0] === 'axe' ? ['tree'] : sp[0] === 'pick' ? ['rock', 'iron', 'coal'] : null,
+      mobs: sp[0] === 'weapon',
+    };
+  }
+  function torchLit() {                               // факел светит: в правых ячейках сам, в нижних - только в руке
+    for (const i of [3, 4]) { const s = quickAt(i); if (s && s.item === 'torch') return true; }
+    const s = selected > 0 ? quickAt(selected - 1) : null;
+    return !!(s && s.item === 'torch');
+  }
+
+  // ---------- Поставленные предметы ----------
+  const placed = new Map();   // "x,y" -> { item, tx, ty, open, box }
+  const PLACE_IC = new Set(['cube', 'slab', 'stairs', 'wall', 'plate', 'button', 'carpet', 'fence', 'gate', 'door', 'trapdoor', 'sign',
+    'ladder', 'campfire', 'barrel', 'composter', 'grind', 'lever', 'bars', 'anvil', 'lantern', 'chain', 'cauldron', 'hopper', 'bed',
+    'banner', 'painting', 'stand', 'rail']);
+  const isPlaceable = id => id === 'torch' || !!(ITEMS[id] && PLACE_IC.has(ITEMS[id].ic));
+  // через эти предметы можно пройти
+  const NONSOLID = new Set(['torch', 'carpet', 'wplate', 'splate', 'iplate', 'wbutton', 'sbutton', 'sign', 'lever', 'painting', 'banner',
+    'rail', 'wtrap', 'itrap', 'chain', 'ladder', 'lantern']);
+  const FLAT = new Set(['carpet', 'wplate', 'splate', 'iplate', 'wbutton', 'sbutton', 'rail', 'wtrap', 'itrap']);   // лежат на земле
+  const TOGGLE = new Set(['wdoor', 'idoor', 'wgate', 'b_door_w', 'b_door_s']);          // открываются рукой
+  const LIGHT_R = { torch: 5.5, campfire: 7, lantern: 6 };      // радиус света в клетках
+  const HERO_LIGHT_R = 7;                                       // свет от факела в руке героя
+  const CHEST_N = 24;
+  const solidP = p => !NONSOLID.has(p.item) && !(TOGGLE.has(p.item) && p.open);
+  // печь: что плавится и чем топится (время в секундах)
+  const SMELT_T = 6;                                            // секунд на один предмет (в коптильне вдвое быстрее)
+  const SMELT = { iron: { out: 'ingot' }, wood: { out: 'charcoal' },
+    beef: { out: 'steak', food: 1 }, mutton: { out: 'cmutton', food: 1 }, chicken: { out: 'cchicken', food: 1 } };
+  const FUEL = { coal: 48, charcoal: 48, coalblock: 480, wood: 9, plank: 9, stick: 3 };   // сколько секунд горит один предмет
+  const isOven = p => p.item === 'furnace' || p.item === 'smoker';
+  const smeltOk = (p, id) => !!SMELT[id] && (p.item !== 'smoker' || !!SMELT[id].food);
+  function stepFurnace(p, dt) {
+    const b = p.box;
+    if (!b) return;
+    const inp = b[0], rec = inp && smeltOk(p, inp.item) ? SMELT[inp.item] : null;
+    const room = rec && (!b[2] || (b[2].item === rec.out && b[2].n < STACK_MAX));
+    if (p.burn > 0) p.burn = Math.max(0, p.burn - dt);
+    if (!room) { p.prog = 0; return; }
+    if (p.burn <= 0 && b[1] && FUEL[b[1].item]) {                // подкидываем топливо
+      p.burnMax = p.burn = FUEL[b[1].item];
+      b[1].n--; if (b[1].n <= 0) b[1] = null;
+    }
+    if (p.burn <= 0) { p.prog = Math.max(0, p.prog - dt * 2); return; }
+    p.prog += dt * (p.item === 'smoker' ? 2 : 1);
+    if (p.prog >= SMELT_T) {
+      p.prog = 0;
+      inp.n--; if (inp.n <= 0) b[0] = null;
+      if (b[2]) b[2].n++; else b[2] = { item: rec.out, n: 1 };
+    }
+  }
+  let target = null;          // объект, который сейчас можно добывать
+  let cooldown = 0, swingT = 0;
+  let invOpen = false;        // открыт ли рюкзак
+  let chestRef = null;        // открытый сундук (поставленный предмет) или null
+  let scr = null;             // экран настроек: null | 'settings' | 'controls'
+
+  // ---------- Настройки (сохраняются в браузере) ----------
+  const cfg = { vol: 4, vib: 2 };      // громкость 0..5, вибрация 0..3
+  try {
+    const sv = JSON.parse(localStorage.getItem('mygame_settings') || '{}');
+    if (Number.isInteger(sv.vol) && sv.vol >= 0 && sv.vol <= 5) cfg.vol = sv.vol;
+    if (Number.isInteger(sv.vib) && sv.vib >= 0 && sv.vib <= 3) cfg.vib = sv.vib;
+  } catch (e) {}
+  function saveCfg() { try { localStorage.setItem('mygame_settings', JSON.stringify(cfg)); } catch (e) {} }
+
+  // ---------- Звук (создаётся прямо в коде, файлов не нужно) ----------
+  let actx = null, noiseBuf = null;
+  function unlockAudio() {
+    try {
+      if (actx && actx.state === 'closed') { actx = null; noiseBuf = null; }      // браузер закрыл звук: создаём заново
+      if (!actx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        actx = new AC();
+        noiseBuf = actx.createBuffer(1, Math.floor(actx.sampleRate * 0.5), actx.sampleRate);
+        const d = noiseBuf.getChannelData(0);
+        for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+      }
+      if (actx.state !== 'running') actx.resume();               // и 'suspended', и 'interrupted' (после сворачивания)
+    } catch (e) {}
+  }
+  // после возврата на вкладку браузер часто оставляет звук выключенным: включаем его снова
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) unlockAudio(); });
+  window.addEventListener('pageshow', unlockAudio);
+  window.addEventListener('focus', unlockAudio);
+  window.addEventListener('touchend', unlockAudio, { passive: true });
+  window.addEventListener('click', unlockAudio);
+  function tone(f0, f1, dur, wave, g) {
+    const t = actx.currentTime, o = actx.createOscillator(), gn = actx.createGain();
+    o.type = wave;
+    o.frequency.setValueAtTime(f0, t);
+    o.frequency.exponentialRampToValueAtTime(Math.max(30, f1), t + dur);
+    gn.gain.setValueAtTime(g, t);
+    gn.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(gn); gn.connect(actx.destination);
+    o.start(t); o.stop(t + dur + 0.02);
+  }
+  function thud(dur, g, ftype, freq) {
+    const t = actx.currentTime, src = actx.createBufferSource(), f = actx.createBiquadFilter(), gn = actx.createGain();
+    src.buffer = noiseBuf; f.type = ftype; f.frequency.value = freq;
+    gn.gain.setValueAtTime(g, t);
+    gn.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(f); f.connect(gn); gn.connect(actx.destination);
+    src.start(t); src.stop(t + dur + 0.02);
+  }
+  // kind: click | pickup | tree | rock | iron | coal ; big = добыто полностью
+  function sfx(kind, big) {
+    if (!actx || cfg.vol <= 0) return;
+    if (actx.state !== 'running') { try { actx.resume(); } catch (e) {} }
+    try {
+      const v = Math.pow(cfg.vol / 5, 1.5) * 0.6, m = big ? 1.5 : 1, d = big ? 2 : 1;
+      if (kind === 'click') tone(900, 600, 0.05, 'square', v * 0.25);
+      else if (kind === 'pickup') tone(660, 990, 0.14, 'sine', v * 0.4);
+      else if (kind === 'splash') { thud(0.3, v * 0.9, 'lowpass', 1500); thud(0.12, v * 0.5, 'highpass', 3000); }
+      else if (kind === 'mob') { thud(0.1 * d, v * m, 'lowpass', 350); tone(260, 140, 0.1 * d, 'triangle', v * 0.6 * m); }
+      else if (kind === 'tree') { thud(0.12 * d, v * m, 'lowpass', 500); tone(180, 90, 0.12 * d, 'triangle', v * 0.7 * m); }
+      else {
+        thud(0.08 * d, v * 0.8 * m, 'highpass', 2500);
+        tone(900, 500, 0.07 * d, 'square', v * 0.25 * m);
+        if (kind === 'iron') tone(1500, 1200, 0.18, 'sine', v * 0.25);
+      }
+    } catch (e) {}
+  }
+  // ---------- Вибрация (телефоны с Android) ----------
+  const VIB_MS = [0, 12, 25, 45];
+  function vibrate(big) {
+    const ms = VIB_MS[cfg.vib];
+    if (!ms || !navigator.vibrate) return;
+    try { navigator.vibrate(big ? ms * 2 : ms); } catch (e) {}
+  }
+  function openModal(name) {
+    chestRef = null;
+    invOpen = name === 'bag';
+    if (invOpen) bagSel = -1;
+    scr = (name === 'settings' || name === 'controls' || name === 'craft') ? name : null;
+    joy.active = false; joy.vx = joy.vy = 0; act.held = false;
+    sfx('click');
+  }
+  function closeModal() { invOpen = false; scr = null; craftDrag = null; chestRef = null; }
+
+  // ---------- Размеры и расположение кнопок ----------
+  const BPAL = ['floor', 'wall', 'win', 'door', 'del'];          // панель стройки
+  const BUILD = { on: false, sel: 'wall', mat: 'w', built: 0, flash: null };
+  const UI = { btn: { x: 0, y: 0, r: 40 }, slots: [], slotSize: 52, pal: [], mat: [] };
+  function layoutUI() {
+    const M = 26 + safeBottom(), ss = UI.slotSize, gap = 8, nb = 4;      // снизу: руки + 3 ячейки
+    const total = nb * ss + (nb - 1) * gap;
+    const x0 = W / 2 - total / 2, y0 = H - M - ss;
+    UI.slots = [0, 1, 2, 3].map(i => ({ x: x0 + i * (ss + gap), y: y0, w: ss, h: ss }));
+    UI.build = { x: W - 60, y: 128, w: 52, h: 52 };         // под кнопкой крафта
+    UI.side = [0, 1].map(i => ({ x: W - 60, y: 188 + i * (ss + 8), w: ss, h: ss }));   // справа, под кнопкой стройки
+    const px0 = W / 2 - (BPAL.length * ss + (BPAL.length - 1) * gap) / 2;
+    UI.pal = BPAL.map((k, i) => ({ k, x: px0 + i * (ss + gap), y: y0, w: ss, h: ss }));
+    UI.mat = [0, 1].map(i => ({ k: i ? 's' : 'w', x: W / 2 - 98 + i * 100, y: y0 - 38, w: 96, h: 28 }));
+    UI.stats = { x: 8, y: 64, w: 150, h: 46 };
+    UI.resp = { x: W / 2 - 100, y: H / 2 + 26, w: 200, h: 52 };
+    UI.hot = UI.slots.concat(UI.side);                                      // номер ячейки = клавиша - 1
+    UI.btn = { x: W - 58, y: y0 - 56, r: 42 };
+    if (UI.btn.y - UI.btn.r < UI.side[1].y + ss + 6) UI.btn.x = W - 66 - UI.btn.r;   // низкий экран: не налезать на правые ячейки
+    UI.bag = { x: W - 60, y: 8, w: 52, h: 52 };
+    UI.gear = { x: W - 120, y: 8, w: 52, h: 52 };
+    UI.craft = { x: W - 60, y: 68, w: 52, h: 52 };          // под кнопкой рюкзака
+  }
+
+  // отступ снизу под системную полосу (на телефонах с жестами); 0, если её нет
+  function safeBottom() {
+    try {
+      const d = document.createElement('div');
+      d.style.cssText = 'position:fixed;left:0;bottom:0;width:1px;height:1px;visibility:hidden;padding-bottom:env(safe-area-inset-bottom)';
+      document.body.appendChild(d);
+      const v = parseFloat(getComputedStyle(d).paddingBottom) || 0;
+      document.body.removeChild(d);
+      return v;
+    } catch (e) { return 0; }
+  }
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    // берём реально видимую область (а не 100vh, которая на телефоне заходит под панель браузера)
+    const vv = window.visualViewport;
+    W = Math.round(vv ? vv.width : window.innerWidth);
+    H = Math.round(vv ? vv.height : window.innerHeight);
+    canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    canvas.width = W * DPR; canvas.height = H * DPR;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    TS = Math.round(Math.max(36, Math.min(64, Math.min(W, H) / 9)));
+    TH = TS * TILT; S = TS / 48;
+    layoutUI();
+  }
+  window.addEventListener('resize', resize);
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', () => { setTimeout(resize, 150); setTimeout(resize, 500); });
+  resize();
+
+  // ---------- Генерация мира ----------
+  function hash(x, y, s) {
+    let n = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(s | 0, 1274126177);
+    n = Math.imul(n ^ (n >>> 13), 1274126177);
+    n ^= n >>> 16;
+    return (n >>> 0) / 4294967296;
+  }
+  const smooth = t => t * t * (3 - 2 * t);
+  function noise(x, y, s) {
+    const xi = Math.floor(x), yi = Math.floor(y);
+    const fx = smooth(x - xi), fy = smooth(y - yi);
+    const a = hash(xi, yi, s), b = hash(xi + 1, yi, s);
+    const c = hash(xi, yi + 1, s), d = hash(xi + 1, yi + 1, s);
+    return (a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fy;
+  }
+  function riverNoise(x, y) {
+    return noise(x / 20, y / 20, SEED + 1) * 0.7 + noise(x / 9, y / 9, SEED + 2) * 0.3;
+  }
+
+  const cache = new Map();
+  const mined = new Set();      // уже добытые клетки (чтобы объект не вернулся)
+  const damage = new Map();     // сколько ударов получил объект
+  const shakes = new Map();     // когда объект последний раз трясли
+
+  function rawWater(tx, ty) {
+    if (tx * tx + ty * ty < 36) return false;               // у старта воды нет
+    return Math.abs(riverNoise(tx, ty) - 0.5) < 0.028;      // ширина реки
+  }
+  function tile(tx, ty) {
+    const key = tx + ',' + ty;
+    let t = cache.get(key);
+    if (t) return t;
+    if (cache.size > 30000) cache.clear();
+    t = { water: false, shore: false, obj: null, v: hash(tx, ty, SEED + 3), ox: 0, oy: 0 };
+    t.water = rawWater(tx, ty);
+    if (!t.water) {
+      t.shore = rawWater(tx + 1, ty) || rawWater(tx - 1, ty) || rawWater(tx, ty + 1) || rawWater(tx, ty - 1);
+      const near = tx * tx + ty * ty < 9;                   // чистая поляна на старте
+      if (!near && !t.shore) {
+        const forest = noise(tx / 10, ty / 10, SEED + 7) > 0.56;
+        const r = hash(tx, ty, SEED + 4);
+        const treeP = forest ? 0.38 : 0.025;
+        if (r < treeP) t.obj = 'tree';
+        else {
+          const r2 = hash(tx, ty, SEED + 5);
+          if (r2 < 0.014) t.obj = 'rock';
+          else if (r2 < 0.022) t.obj = 'iron';
+          else if (r2 < 0.030) t.obj = 'coal';
+        }
+        t.ox = (hash(tx, ty, SEED + 8) - 0.5) * 0.3;
+        t.oy = (hash(tx, ty, SEED + 9) - 0.5) * 0.2;
+      }
+    }
+    if (mined.has(key)) t.obj = null;
+    cache.set(key, t);
+    return t;
+  }
+
+  // ---------- Герой ----------
+  const hero = { x: 0.5, y: 0.5, hs: 0.25, speed: 4.5, face: 1, dir: 'down', moving: false, walk: 0, swim: false };
+  const SWIM_SPEED = 0.55;     // в воде герой идёт медленнее
+  const cam = { x: 0.5, y: 0.5 };
+
+  function blocked(x, y, hs) {
+    const forMob = hs !== undefined;                  // животные воду не пересекают, герой плавает
+    hs = hs || hero.hs;
+    for (let tx = Math.floor(x - hs); tx <= Math.floor(x + hs); tx++) {
+      for (let ty = Math.floor(y - hs); ty <= Math.floor(y + hs); ty++) {
+        const t = tile(tx, ty);
+        if (t.water && forMob) return true;
+        const hit = x + hs > tx + 0.1 && x - hs < tx + 0.9 && y + hs > ty + 0.1 && y - hs < ty + 0.9;
+        if (t.obj && hit) return true;
+        if (hit) { const p = placed.get(tx + ',' + ty); if (p && solidP(p)) return true; }
+      }
+    }
+    return false;
+  }
+
+  // ---------- Добыча ----------
+  // Ищет ближайший объект, который МОЖНО добыть выбранным инструментом.
+  // Объекты другого типа (например, камень рядом с деревом) игнорируются.
+  function frontTile() {                                // клетка перед героем
+    const hx = Math.floor(hero.x), hy = Math.floor(hero.y);
+    if (hero.dir === 'up') return [hx, hy - 1];
+    if (hero.dir === 'down') return [hx, hy + 1];
+    return [hx + hero.face, hy];
+  }
+  function canPlaceAt(tx, ty, item) {
+    const t = tile(tx, ty);
+    if (t.water || t.obj || placed.has(tx + ',' + ty)) return false;
+    if (!NONSOLID.has(item)) {                          // твёрдое нельзя ставить на себя
+      const hs = hero.hs;
+      if (hero.x + hs > tx + 0.1 && hero.x - hs < tx + 0.9 && hero.y + hs > ty + 0.1 && hero.y - hs < ty + 0.9) return false;
+    }
+    return true;
+  }
+  function findTarget() {
+    if (BUILD.on) {                                     // режим стройки: клетка перед героем
+      const [bx, by] = frontTile();
+      if (BUILD.sel === 'del') return buildState(bx, by) === 'ok' ? { build: true, tx: bx, ty: by } : null;
+      return buildCheck(bx, by, BUILD.sel) ? null : { build: true, tx: bx, ty: by };
+    }
+    const tool = toolInfo();
+    if (!(tool.item && isPlaceable(tool.item))) {       // дверь рядом открывается любым предметом в руке
+      let door = null, dd = 1e9;
+      const cx0 = Math.floor(hero.x), cy0 = Math.floor(hero.y);
+      for (let tx = cx0 - 2; tx <= cx0 + 2; tx++) for (let ty = cy0 - 2; ty <= cy0 + 2; ty++) {
+        const p = placed.get(tx + ',' + ty);
+        if (!p || !isB(p.item) || !TOGGLE.has(p.item)) continue;
+        const d = Math.hypot(Math.max(tx - hero.x, 0, hero.x - (tx + 1)), Math.max(ty - hero.y, 0, hero.y - (ty + 1)));
+        if (d <= REACH && d < dd) { dd = d; door = { tx, ty, type: 'placed' }; }
+      }
+      if (door) return door;
+    }
+    if (tool.mobs) return findMob();                    // нож и мечи: ищем животных
+    if (tool.item && FOOD[tool.item]) return stats.food < MAXV - 0.5 ? { eat: true } : null;   // еда в руке: кнопка = съесть
+    if (tool.item && isPlaceable(tool.item)) {          // в руке то, что можно поставить: показываем клетку перед героем
+      const [tx, ty] = frontTile();
+      return canPlaceAt(tx, ty, tool.item) ? { place: true, tx, ty } : null;
+    }
+    let best = null, bd = 1e9;
+    const cx = Math.floor(hero.x), cy = Math.floor(hero.y);
+    for (let tx = cx - 2; tx <= cx + 2; tx++) {
+      for (let ty = cy - 2; ty <= cy + 2; ty++) {
+        const t = tile(tx, ty);
+        let type = null;
+        if (t.obj && tool.hits && tool.hits.includes(t.obj)) type = t.obj;
+        else if (placed.has(tx + ',' + ty) && (!isB(placed.get(tx + ',' + ty).item) || TOGGLE.has(placed.get(tx + ',' + ty).item))) type = 'placed';   // поставленные предметы: рукой использовать, инструментом забрать
+        if (!type) continue;
+        const m = type === 'placed' ? 0 : 0.1;                // поставленный предмет занимает клетку целиком
+        const dx = Math.max(tx + m - hero.x, 0, hero.x - (tx + 1 - m));
+        const dy = Math.max(ty + m - hero.y, 0, hero.y - (ty + 1 - m));
+        const d = Math.hypot(dx, dy);
+        if (d <= REACH && d < bd) { bd = d; best = { tx, ty, type }; }
+      }
+    }
+    return best;
+  }
+
+  const particles = [];
+  const floaters = [];
+  function burst(tx, ty, type, count) {
+    const cols = {
+      tree: ['#6b4423', '#8a5a2b', '#2a7430', '#37903c'],
+      rock: ['#a2a9b3', '#7b828c', '#636a73'],
+      iron: ['#d99468', '#a2a9b3', '#7b828c'],
+      coal: ['#2a2a2f', '#16171a', '#5c606a'],
+      mob: ['#ffffff', '#e2e2e2', '#d9807a'],
+      water: ['#ffffff', '#b9defa', '#5aa6e0', '#2e7fc4'],
+    }[type];
+    for (let i = 0; i < count; i++) {
+      particles.push({
+        x: tx + 0.5 + (Math.random() - 0.5) * 0.4, y: ty + 0.6,
+        h: (8 + Math.random() * 14) * S,
+        vx: (Math.random() - 0.5) * 2.4, vy: (Math.random() - 0.5) * 1.2,
+        vh: (60 + Math.random() * 120) * S,
+        life: 0.6 + Math.random() * 0.3,
+        c: cols[Math.floor(Math.random() * cols.length)],
+      });
+    }
+  }
+
+  function placeItem(tx, ty) {
+    const s = quickAt(selected - 1);
+    if (!s || !isPlaceable(s.item)) return;
+    placed.set(tx + ',' + ty, { item: s.item, tx, ty, open: false, box: null });
+    s.n--; if (s.n <= 0) slots[QBASE + selected - 1] = null;
+    sfx('pickup'); vibrate(false);
+  }
+  function say(text) { floaters.push({ text, x: hero.x, y: hero.y - 0.5, t: 0 }); }
+  const heroInTile = (tx, ty) => { const hs = hero.hs; return hero.x + hs > tx + 0.1 && hero.x - hs < tx + 0.9 && hero.y + hs > ty + 0.1 && hero.y - hs < ty + 0.9; };
+
+  // ---------- Здоровье и голод ----------
+  const MAXV = 100;
+  const stats = { hp: 100, food: 100 };
+  const FOOD = { beef: 8, mutton: 8, chicken: 6, steak: 45, cmutton: 38, cchicken: 30 };   // сколько сытости даёт еда
+  let dead = false, hurtT = 0, starveT = 0, regenT = 0, hungryNote = false;
+  function hurt(n) {
+    stats.hp = Math.max(0, stats.hp - n); hurtT = 0.5; vibrate(false);
+    if (stats.hp <= 0) die();
+  }
+  function die() {
+    dead = true; closeModal(); target = null;
+    joy.active = false; joy.vx = joy.vy = 0; act.held = false;
+    sfx('mob', true); vibrate(true);
+  }
+  function respawn() {
+    stats.hp = MAXV; stats.food = 70; dead = false; hurtT = 0; starveT = 0; regenT = 0; hungryNote = false;
+    let ok = false;
+    for (let r = 0; r < 8 && !ok; r++) for (let a = -r; a <= r && !ok; a++) for (let b = -r; b <= r && !ok; b++) {
+      const x = 0.5 + a, y = 0.5 + b;
+      if (!blocked(x, y) && !tile(Math.floor(x), Math.floor(y)).water) { hero.x = x; hero.y = y; ok = true; }
+    }
+    cam.x = hero.x; cam.y = hero.y; hero.swim = false;
+    sfx('click');
+  }
+  function updateStats(dt) {
+    stats.food = Math.max(0, stats.food - dt * 0.14);                // полный живот кончается минут за 12
+    if (stats.food <= 0) {
+      if (!hungryNote) { hungryNote = true; say('Ты голоден!'); }
+      starveT += dt;
+      if (starveT >= 2) { starveT = 0; hurt(2); }
+    } else { starveT = 0; if (stats.food > 15) hungryNote = false; }
+    if (stats.food >= 60 && stats.hp < MAXV) {                       // сытый герой лечится
+      regenT += dt;
+      if (regenT >= 1.5) { regenT = 0; stats.hp = Math.min(MAXV, stats.hp + 1); }
+    } else regenT = 0;
+  }
+  function eatFood(id, fromSlot) {
+    const v = FOOD[id];
+    if (!v) return;
+    if (stats.food >= MAXV - 0.5) { say('Ты не голоден'); return; }
+    if (fromSlot) { fromSlot.n--; if (fromSlot.n <= 0) slots[slots.indexOf(fromSlot)] = null; }
+    else takeItem(slots, id, 1);
+    stats.food = Math.min(MAXV, stats.food + v);
+    floaters.push({ text: '+' + v + ' сытость', item: id, x: hero.x, y: hero.y - 0.5, t: 0 });
+    sfx('pickup'); vibrate(false);
+  }
+  function eatBest() {                                               // тап по шкале голода: съесть лучшее из того, что есть
+    const ids = Object.keys(FOOD).sort((a, b) => FOOD[b] - FOOD[a]);
+    for (const id of ids) if (countItem(id) > 0) { eatFood(id); return; }
+    say('Нет еды');
+  }
+  function eatItem() {
+    const s = selected > 0 ? quickAt(selected - 1) : null;
+    if (s && FOOD[s.item]) eatFood(s.item, s);
+  }
+
+  // ---------- Стройка ----------
+  const MATS = { w: { name: 'Дерево', item: 'plank' }, s: { name: 'Камень', item: 'stone' } };
+  const BNAME = { floor: 'Пол', wall: 'Стена', win: 'Окно', door: 'Дверь', del: 'Снос' };
+  const BCOST = { floor: 2, wall: 4, win: 3, door: 4 };
+  const BUILD_R = 3.4;                                               // как далеко от героя можно строить (в клетках)
+  const floors = new Map();                                          // "x,y" -> { tx, ty, m }
+  const isB = id => id.charAt(0) === 'b' && id.charAt(1) === '_';
+  const wallAt = (tx, ty) => { const p = placed.get(tx + ',' + ty); return !!p && isB(p.item); };
+  function toggleBuild() {
+    BUILD.on = !BUILD.on; BUILD.flash = null;
+    joy.active = false; joy.vx = joy.vy = 0; act.held = false;
+    sfx('click');
+  }
+  function buildCheck(tx, ty, kind) {                                // null = можно, иначе причина
+    if (Math.hypot(tx + 0.5 - hero.x, ty + 0.5 - hero.y) > BUILD_R) return 'far';
+    const t = tile(tx, ty), key = tx + ',' + ty;
+    if (t.water || t.obj) return 'busy';
+    if (kind === 'floor') return floors.has(key) ? 'busy' : null;
+    if (placed.has(key)) return 'busy';
+    if (heroInTile(tx, ty)) return 'self';
+    return null;
+  }
+  function buildState(tx, ty) {                                      // для подсветки клетки: ok / poor / bad
+    const key = tx + ',' + ty;
+    if (BUILD.sel === 'del') { const p = placed.get(key); return (p ? isB(p.item) : floors.has(key)) ? 'ok' : 'bad'; }
+    if (buildCheck(tx, ty, BUILD.sel)) return 'bad';
+    return countItem(MATS[BUILD.mat].item) < BCOST[BUILD.sel] ? 'poor' : 'ok';
+  }
+  let buildMsgAt = -9;
+  function bsay(text) { if (nowS - buildMsgAt < 1.2) return; buildMsgAt = nowS; say(text); }
+  function buildAt(tx, ty, quiet) {
+    const key = tx + ',' + ty;
+    if (BUILD.sel === 'del') return demolishAt(tx, ty, quiet);
+    const kind = BUILD.sel, mt = MATS[BUILD.mat], n = BCOST[kind];
+    const why = buildCheck(tx, ty, kind);
+    if (why) {
+      BUILD.flash = { tx, ty, t: nowS, ok: false };
+      if (why === 'far') bsay('Далеко: подойди ближе');
+      else if (why === 'self') bsay('Отойди с этой клетки');
+      else if (!quiet) bsay('Тут занято');
+      return;
+    }
+    if (countItem(mt.item) < n) {
+      BUILD.flash = { tx, ty, t: nowS, ok: false };
+      bsay('Не хватает: ' + ITEMS[mt.item].name + ' ×' + n);
+      return;
+    }
+    takeItem(slots, mt.item, n);
+    if (kind === 'floor') floors.set(key, { tx, ty, m: BUILD.mat });
+    else placed.set(key, { item: 'b_' + kind + '_' + BUILD.mat, tx, ty, open: false, box: null });
+    BUILD.built++; BUILD.flash = { tx, ty, t: nowS, ok: true };
+    sfx('pickup'); vibrate(false);
+  }
+  function demolishAt(tx, ty, quiet) {
+    const key = tx + ',' + ty;
+    if (Math.hypot(tx + 0.5 - hero.x, ty + 0.5 - hero.y) > BUILD_R) { bsay('Далеко: подойди ближе'); return; }
+    const p = placed.get(key);
+    let kind, m;
+    if (p) {
+      if (!isB(p.item)) { if (!quiet) bsay('Это не постройка'); return; }
+      [, kind, m] = p.item.split('_');
+    } else if (floors.has(key)) { kind = 'floor'; m = floors.get(key).m; }
+    else return;
+    const item = MATS[m].item, n = BCOST[kind];
+    if (!fitsAll([[item, n]])) { noSpace(); return; }
+    if (p) placed.delete(key); else floors.delete(key);
+    addItem(item, n);
+    BUILD.flash = { tx, ty, t: nowS, ok: true };
+    floaters.push({ text: '+' + n + ' ' + ITEMS[item].name, item, x: tx + 0.5, y: ty + 0.2, t: 0 });
+    sfx('pickup'); vibrate(false);
+    target = null;
+  }
+  function buildTapWorld(px, py) {
+    buildAt(Math.floor((px - W / 2) / TS + cam.x), Math.floor((py - H / 2) / TH + cam.y), false);
+  }
+  function buildUITap(px, py) {                                      // палитра и выбор материала
+    const inR = r => px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+    for (const r of UI.pal) if (inR(r)) { BUILD.sel = r.k; sfx('click'); return true; }
+    for (const r of UI.mat) if (inR(r)) { BUILD.mat = r.k; if (BUILD.sel === 'del') BUILD.sel = 'wall'; sfx('click'); return true; }
+    return false;
+  }
+  function sleepInBed() {
+    if (clock.t > 0.55 && clock.t < 0.97) {            // ночь: пропускаем до утра
+      clock.t = 0.02; clock.day++;
+      say('Доброе утро!'); sfx('pickup');
+    } else say('Спать можно только ночью');
+  }
+  function usePlaced(tx, ty, tool) {
+    const p = placed.get(tx + ',' + ty);
+    if (!p) return;
+    if (isB(p.item) && !TOGGLE.has(p.item)) { say('Сносить можно в режиме стройки'); return; }
+    if (!tool.shape || isB(p.item)) {                                  // рукой: пользуемся предметом
+      if (p.item === 'bed') return sleepInBed();
+      if (TOGGLE.has(p.item)) { if (p.open && heroInTile(tx, ty)) { say('Выйди из проёма'); return; } p.open = !p.open; sfx('click'); vibrate(false); return; }
+      if (p.item === 'chest' || isOven(p)) {              // сундук и печь открываются окном
+        if (!p.box) { p.box = new Array(p.item === 'chest' ? CHEST_N : 3).fill(null); p.burn = 0; p.burnMax = 1; p.prog = 0; }
+        openModal('bag'); chestRef = p; return;
+      }
+    }
+    // инструментом (или рукой, если у предмета нет применения): забираем в рюкзак
+    if (p.box && p.box.some(Boolean)) { say(p.item === 'chest' ? 'Сундук не пуст' : 'Сначала забери всё из печи'); return; }
+    if (!fitsAll([[p.item, 1]])) { noSpace(); return; }
+    placed.delete(tx + ',' + ty);
+    addItem(p.item, 1);
+    floaters.push({ text: '+1 ' + ITEMS[p.item].name, item: p.item, x: tx + 0.5, y: ty + 0.2, t: 0 });
+    sfx('pickup'); vibrate(false);
+    target = null;
+  }
+
+  function tryHit() {
+    if (invOpen || scr || dead || hero.swim || cooldown > 0 || !target) return;     // нет подходящей цели: кнопка ничего не делает
+    cooldown = HIT_COOLDOWN;
+    swingT = SWING_TIME;
+    const tool = toolInfo();
+    if (target.mob) { hitMob(target.mob, tool.power); return; }
+    if (target.build) { swingT = 0; buildAt(target.tx, target.ty, true); return; }
+    if (target.eat) { swingT = 0; eatItem(); return; }
+    if (target.place) { swingT = 0; placeItem(target.tx, target.ty); return; }
+    if (target.type === 'placed') { if (!tool.shape || TOGGLE.has((placed.get(target.tx + ',' + target.ty) || {}).item)) swingT = 0; usePlaced(target.tx, target.ty, tool); return; }
+    const { tx, ty, type } = target;
+    const key = tx + ',' + ty;
+    shakes.set(key, nowS);
+    const hits = (damage.get(key) || 0) + tool.power;
+    if (hits >= MAX_HITS[type]) {
+      const [item, n] = DROPS[type];
+      if (!fitsAll([[item, n]])) { noSpace(); return; }       // нет места в рюкзаке: объект остаётся
+      damage.delete(key);
+      mined.add(key);
+      cache.delete(key);
+      burst(tx, ty, type, 14);
+      sfx(type, true); sfx('pickup'); vibrate(true);
+      addItem(item, n);
+      floaters.push({ text: '+' + n + ' ' + ITEMS[item].name, item, x: tx + 0.5, y: ty + 0.2, t: 0 });
+      target = null;
+    } else {
+      damage.set(key, hits);
+      burst(tx, ty, type, 5);
+      sfx(type, false); vibrate(false);
+    }
+  }
+
+  // ---------- Управление ----------
+  const keys = {};
+  window.addEventListener('keydown', e => {
+    const k = e.key.toLowerCase();
+    keys[k] = true;
+    unlockAudio();
+    if (dead) { if (k === ' ' || k === 'enter') respawn(); return; }
+    if (k === 'h' && !invOpen && !scr) toggleBuild();
+    if (k === 'f' && !invOpen && !scr && !BUILD.on && !e.repeat) eatBest();
+    if (k === 'escape') {
+      if (BUILD.on && !scr && !invOpen) toggleBuild();
+      else if (scr === 'controls') openModal('settings');
+      else if (scr || invOpen) closeModal();
+      else openModal('settings');
+    }
+    if ((k === 'i' || k === 'b') && !scr) { if (invOpen) closeModal(); else openModal('bag'); }
+    if (k === 'c' && !invOpen && (!scr || scr === 'craft')) { if (scr === 'craft') closeModal(); else openModal('craft'); }
+    if (!invOpen && !scr && k.length === 1 && k >= '1' && k <= '6') {
+      if (BUILD.on) { if (BPAL[+k - 1]) BUILD.sel = BPAL[+k - 1]; } else selected = +k - 1;
+    }
+    if ((k === ' ' || k === 'e') && !e.repeat) tryHit();
+  });
+  window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+  const joy = { active: false, id: null, ox: 0, oy: 0, x: 0, y: 0, vx: 0, vy: 0 };
+  const act = { held: false, id: null };
+  const JR = 55;
+
+  canvas.addEventListener('pointerdown', e => {
+    const px = e.clientX, py = e.clientY;
+    const inRect = r => px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+    unlockAudio();
+    if (dead) { if (inRect(UI.resp)) respawn(); return; }
+    // окно крафта: тянем список пальцем, а короткое касание - это нажатие
+    if (scr === 'craft') {
+      craftDrag = { id: e.pointerId, y: py, sc: craftScroll, moved: false, k: panelBox(craftH()).k };
+      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
+    // окно настроек или управления
+    if (scr) { settingsTap(px, py); return; }
+    // рюкзак открыт: тап по крестику или мимо окна закрывает его
+    if (invOpen) {
+      if (inRect(UI.gear)) openModal('settings');
+      else if (inRect(UI.craft)) openModal('craft');
+      else if (inRect(UI.bag)) closeModal();
+      else {
+        const bb = panelBox(bagH());
+        const lx = (px - bb.x) / bb.k, ly = (py - bb.y) / bb.k;
+        const onX = lx >= CLOSE_R.x && lx <= CLOSE_R.x + CLOSE_R.w && ly >= CLOSE_R.y && ly <= CLOSE_R.y + CLOSE_R.h;
+        if (lx < 0 || ly < 0 || lx > PW || ly > bb.ph || onX) closeModal();
+        else { const si = bagSlotAt(lx, ly); if (si >= 0) bagTap(si); }
+      }
+      return;
+    }
+    // кнопки рюкзака и настроек
+    if (inRect(UI.bag)) { openModal('bag'); return; }
+    if (inRect(UI.gear)) { openModal('settings'); return; }
+    if (inRect(UI.craft)) { openModal('craft'); return; }
+    if (inRect(UI.build)) { toggleBuild(); return; }
+    if (inRect(UI.stats) && !BUILD.on) { eatBest(); return; }
+    // кнопка действия
+    const b = UI.btn;
+    if (Math.hypot(px - b.x, py - b.y) <= b.r + 8 && !act.held) {
+      canvas.setPointerCapture(e.pointerId);
+      act.held = true; act.id = e.pointerId;
+      tryHit();
+      return;
+    }
+    // панель инструментов (в режиме стройки вместо неё палитра деталей)
+    if (BUILD.on && buildUITap(px, py)) return;
+    if (!BUILD.on) for (let i = 0; i < UI.hot.length; i++) {
+      const s = UI.hot[i];
+      if (px >= s.x && px <= s.x + s.w && py >= s.y && py <= s.y + s.h) { selected = i; return; }
+    }
+    // джойстик
+    if (joy.active) return;
+    canvas.setPointerCapture(e.pointerId);
+    joy.active = true; joy.id = e.pointerId;
+    joy.ox = joy.x = px; joy.oy = joy.y = py;
+    joy.vx = joy.vy = 0;
+    joy.sx = px; joy.sy = py; joy.t0 = performance.now(); joy.maxd = 0;
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (craftDrag && e.pointerId === craftDrag.id) {
+      const dy = e.clientY - craftDrag.y;
+      if (craftDrag.moved || Math.abs(dy) > 8) {
+        craftDrag.moved = true;
+        craftScroll = Math.max(0, Math.min(craftMax(), craftDrag.sc - dy / craftDrag.k));
+      }
+      return;
+    }
+    if (!joy.active || e.pointerId !== joy.id) return;
+    let dx = e.clientX - joy.ox, dy = e.clientY - joy.oy;
+    const len = Math.hypot(dx, dy);
+    joy.maxd = Math.max(joy.maxd || 0, len);
+    if (len > JR) { dx = dx / len * JR; dy = dy / len * JR; }
+    joy.x = joy.ox + dx; joy.y = joy.oy + dy;
+    joy.vx = dx / JR; joy.vy = dy / JR;
+  });
+  function endPointer(e) {
+    if (craftDrag && e.pointerId === craftDrag.id) {
+      const d = craftDrag; craftDrag = null;
+      if (!d.moved && e.type === 'pointerup' && scr === 'craft') settingsTap(e.clientX, e.clientY);
+    }
+    if (e.pointerId === act.id) { act.held = false; act.id = null; }
+    if (e.pointerId === joy.id) {
+      // в режиме стройки короткий тап по земле ставит деталь на эту клетку
+      if (BUILD.on && e.type === 'pointerup' && joy.active && (joy.maxd || 0) < 12 && performance.now() - joy.t0 < 400 && !invOpen && !scr && !dead) buildTapWorld(joy.sx, joy.sy);
+      joy.active = false; joy.vx = joy.vy = 0;
+    }
+  }
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+  canvas.addEventListener('wheel', e => {
+    if (scr !== 'craft') return;
+    e.preventDefault();
+    craftScroll = Math.max(0, Math.min(craftMax(), craftScroll + e.deltaY / panelBox(craftH()).k));
+  }, { passive: false });
+
+  // ---------- Рисование предметов ----------
+  function shadow(cx, cy, rx, ry) {
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.beginPath(); ctx.ellipse(cx, cy, rx * S, ry * S, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  function circle(x, y, r, color) {
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(x, y, r * S, 0, Math.PI * 2); ctx.fill();
+  }
+  function drawTree(cx, cy, v) {
+    shadow(cx, cy, 15, 6);
+    ctx.fillStyle = '#6b4423';
+    ctx.fillRect(cx - 4 * S, cy - 18 * S, 8 * S, 18 * S);
+    ctx.fillStyle = '#573619';
+    ctx.fillRect(cx + 1 * S, cy - 18 * S, 3 * S, 18 * S);
+    const k = 0.9 + v * 0.25;
+    circle(cx, cy - 34 * S, 18 * k, '#1f5a24');
+    circle(cx - 8 * S, cy - 26 * S, 12 * k, '#2a7430');
+    circle(cx + 8 * S, cy - 27 * S, 12 * k, '#2a7430');
+    circle(cx - 3 * S, cy - 41 * S, 10 * k, '#37903c');
+    circle(cx - 6 * S, cy - 44 * S, 4.5 * k, '#52b04f');
+  }
+  function rockShape(cx, cy, base, top, side) {
+    const p = (x, y) => [cx + x * S, cy + y * S];
+    const pts = [p(-15, 0), p(-13, -11), p(-5, -19), p(8, -17), p(15, -8), p(16, 0)];
+    ctx.beginPath(); pts.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1])); ctx.closePath();
+    ctx.fillStyle = base; ctx.fill();
+    const tp = [p(-13, -11), p(-5, -19), p(8, -17), p(15, -8), p(3, -9)];
+    ctx.beginPath(); tp.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1])); ctx.closePath();
+    ctx.fillStyle = top; ctx.fill();
+    const sp = [p(3, -9), p(15, -8), p(16, 0), p(0, 0)];
+    ctx.beginPath(); sp.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1])); ctx.closePath();
+    ctx.fillStyle = side; ctx.fill();
+  }
+  function drawRock(cx, cy) {
+    shadow(cx, cy, 17, 6);
+    rockShape(cx, cy, '#7b828c', '#a2a9b3', '#636a73');
+  }
+  function drawIron(cx, cy) {
+    shadow(cx, cy, 17, 6);
+    rockShape(cx, cy, '#7b828c', '#a2a9b3', '#636a73');
+    circle(cx - 7 * S, cy - 8 * S, 3.4, '#c9825a');
+    circle(cx + 3 * S, cy - 12 * S, 3, '#d99468');
+    circle(cx + 8 * S, cy - 4 * S, 3.6, '#b8704a');
+    circle(cx - 2 * S, cy - 3 * S, 2.6, '#d99468');
+  }
+  function drawCoal(cx, cy) {
+    shadow(cx, cy, 17, 6);
+    rockShape(cx, cy, '#43464e', '#5c606a', '#2f3137');
+    circle(cx - 6 * S, cy - 9 * S, 4, '#16171a');
+    circle(cx + 4 * S, cy - 12 * S, 3.4, '#101114');
+    circle(cx + 8 * S, cy - 4 * S, 3.8, '#16171a');
+    circle(cx - 7.5 * S, cy - 10.5 * S, 1, '#8b90a0');
+    circle(cx + 3 * S, cy - 13.5 * S, 0.9, '#8b90a0');
+  }
+
+  // Значок инструмента. (x, y) - центр, size - длина рукояти. Рисуется "стоя".
+  function drawToolShape(kind, size, head) {
+    const L = size, HEAD = head || '#aeb5bf';
+    ctx.lineCap = 'round';
+    if (kind === 'knife') {
+      ctx.strokeStyle = '#6b4423'; ctx.lineWidth = L * 0.17;                  // рукоять
+      ctx.beginPath(); ctx.moveTo(0, L * 0.5); ctx.lineTo(0, L * 0.1); ctx.stroke();
+      ctx.fillStyle = '#5a5f68';                                              // гарда
+      ctx.fillRect(-L * 0.17, L * 0.04, L * 0.34, L * 0.08);
+      ctx.fillStyle = head || '#d3d9e1';                                  // лезвие
+      ctx.beginPath();
+      ctx.moveTo(-L * 0.09, L * 0.05); ctx.lineTo(-L * 0.09, -L * 0.3);
+      ctx.quadraticCurveTo(-L * 0.04, -L * 0.52, L * 0.1, -L * 0.62);
+      ctx.lineTo(L * 0.1, L * 0.05); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = '#f4f6f9'; ctx.lineWidth = L * 0.04;                  // блик
+      ctx.beginPath(); ctx.moveTo(-L * 0.04, L * 0.0); ctx.lineTo(-L * 0.04, -L * 0.3); ctx.stroke();
+      return;
+    }
+    ctx.strokeStyle = '#8a5a2b'; ctx.lineWidth = L * 0.13;
+    ctx.beginPath(); ctx.moveTo(0, L * 0.5); ctx.lineTo(0, -L * 0.45); ctx.stroke();
+    if (kind === 'axe') {
+      ctx.fillStyle = HEAD;
+      ctx.beginPath();
+      ctx.moveTo(-L * 0.04, -L * 0.5); ctx.lineTo(L * 0.4, -L * 0.62);
+      ctx.lineTo(L * 0.4, -L * 0.14); ctx.lineTo(-L * 0.04, -L * 0.24);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = '#e4e8ee'; ctx.lineWidth = L * 0.06;
+      ctx.beginPath(); ctx.moveTo(L * 0.4, -L * 0.6); ctx.lineTo(L * 0.4, -L * 0.16); ctx.stroke();
+    } else if (kind === 'pick') {
+      ctx.strokeStyle = HEAD; ctx.lineWidth = L * 0.15;
+      ctx.beginPath();
+      ctx.moveTo(-L * 0.46, -L * 0.28);
+      ctx.quadraticCurveTo(0, -L * 0.72, L * 0.46, -L * 0.28);
+      ctx.stroke();
+    }
+  }
+  function drawHandIcon(x, y, size) {
+    ctx.save(); ctx.translate(x, y);
+    ctx.fillStyle = '#f0c9a0';
+    const u = size / 10;
+    ctx.beginPath(); ctx.roundRect(-3.5 * u, -1 * u, 7 * u, 6 * u, 1.5 * u); ctx.fill();
+    for (let i = 0; i < 4; i++) {
+      ctx.beginPath(); ctx.roundRect((-3.5 + i * 1.9) * u, (-5 - (i === 1 || i === 2 ? 1 : 0)) * u, 1.6 * u, 5.5 * u, 0.8 * u); ctx.fill();
+    }
+    ctx.beginPath(); ctx.roundRect(-5.4 * u, 0.5 * u, 2 * u, 4 * u, u); ctx.fill();
+    ctx.restore();
+  }
+  function drawToolIcon(id, x, y, size, head) {
+    if (id === 'hand') return drawHandIcon(x, y, size);
+    ctx.save(); ctx.translate(x, y); ctx.rotate(0.6);
+    drawToolShape(id, size, head);
+    ctx.restore();
+  }
+
+  // Значок рюкзака. (x, y) - центр, size - высота.
+  function drawBackpack(x, y, size) {
+    const u = size / 10;
+    ctx.save(); ctx.translate(x, y);
+    ctx.fillStyle = '#7a4a21';                                   // ручка
+    ctx.beginPath(); ctx.roundRect(-1.8 * u, -5.6 * u, 3.6 * u, 2 * u, u); ctx.fill();
+    ctx.fillStyle = '#b8742f';                                   // корпус
+    ctx.beginPath(); ctx.roundRect(-4 * u, -4.4 * u, 8 * u, 9.4 * u, 2.2 * u); ctx.fill();
+    ctx.fillStyle = '#d58c3f';                                   // клапан
+    ctx.beginPath(); ctx.roundRect(-4 * u, -4.4 * u, 8 * u, 4 * u, 2 * u); ctx.fill();
+    ctx.fillStyle = '#8f5a24';                                   // карман
+    ctx.beginPath(); ctx.roundRect(-2.6 * u, 1.2 * u, 5.2 * u, 3 * u, u); ctx.fill();
+    ctx.fillStyle = '#f3d27a';                                   // застёжка
+    ctx.fillRect(-0.7 * u, -1 * u, 1.4 * u, 1.6 * u);
+    ctx.restore();
+  }
+
+  // ---------- Герой ----------
+  const C = {
+    skin: '#f1c7a1', shirt: '#c8432f', shirtD: '#a53323', pants: '#3d4a6b', boot: '#3a2a1c',
+    cap: '#f2b705', capD: '#c99200', hair: '#5a3b22',
+    pack: '#b8742f', packL: '#d58c3f', packD: '#8f5a24', roll: '#6f8a4e', strap: '#6d4220',
+    belt: '#4a3320', metal: '#aeb5bf', metalD: '#7b828c', metalL: '#e4e8ee', wood: '#8a5a2b', gold: '#f3d27a',
+  };
+  // скруглённый прямоугольник в "единицах героя" (отсчёт от ног, вверх = минус)
+  function rb(x, y, w, h, color, r) {
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.roundRect(x * S, y * S, w * S, h * S, (r || 0) * S); ctx.fill();
+  }
+  function dot(x, y, r, color) {
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(x * S, y * S, r * S, 0, Math.PI * 2); ctx.fill();
+  }
+  // рюкзак: x, y - левый верхний угол, w, h - размеры
+  function packShape(x, y, w, h) {
+    rb(x + 1, y - 3.5, w - 2, 5, C.roll, 2.4);                  // скатка сверху
+    rb(x, y, w, h, C.pack, 4);                                  // корпус
+    rb(x, y, w, h * 0.42, C.packL, 4);                          // клапан
+    rb(x + w * 0.17, y + h * 0.58, w * 0.66, h * 0.34, C.packD, 2); // карман
+    rb(x + w / 2 - 1, y + h * 0.36, 2, 3.2, C.gold, 0.6);       // застёжка
+  }
+  // маленький молоток на поясе: x - середина рукояти
+  function beltHammer(x) {
+    rb(x - 2, -15.5, 4, 3, C.belt, 0.8);                        // петля
+    rb(x - 1, -14, 2, 10, C.wood, 0.6);                         // рукоять
+    rb(x - 4, -6.5, 8, 4, C.metal, 1);                          // боёк
+    rb(x - 4, -6.5, 8, 1.3, C.metalL, 0.6);
+  }
+  // маленькая пила на поясе: x - середина
+  function beltSaw(x) {
+    rb(x - 3.2, -17, 6.4, 4.4, C.wood, 1.8);                    // ручка
+    ctx.fillStyle = C.metal;                                    // полотно
+    ctx.beginPath();
+    ctx.moveTo((x - 3) * S, -12.6 * S); ctx.lineTo((x + 3) * S, -12.6 * S);
+    ctx.lineTo((x + 0.6) * S, -1.5 * S); ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = C.metalD; ctx.lineWidth = 1.7 * S;        // зубья
+    ctx.setLineDash([1.8 * S, 1.5 * S]);
+    ctx.beginPath(); ctx.moveTo((x + 3) * S, -12.6 * S); ctx.lineTo((x + 0.6) * S, -1.5 * S); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  function leg(x, w, lift, extra) {
+    rb(x, -12, w, 9 - lift, C.pants, 1.5);
+    rb(x - 0.4, -3 - lift, w + extra, 3.2, C.boot, 1.2);
+  }
+
+  function drawHeroBody(sx, sy, noShadow) {
+    const dir = hero.dir;
+    const ph = hero.moving ? Math.sin(hero.walk) : 0;
+    const bob = hero.moving ? Math.abs(Math.cos(hero.walk)) * 1.4 : 0;
+    const liftA = Math.max(0, ph) * 2.2, liftB = Math.max(0, -ph) * 2.2;
+    if (!noShadow) shadow(sx, sy, 15, 6);
+
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.scale(0.9, 0.9);
+    if (dir === 'side') ctx.scale(hero.face, 1);
+
+    // ноги
+    if (dir === 'side') {
+      leg(-3 - ph * 3, 6, liftB, 2.4);
+      leg(-3 + ph * 3, 6, liftA, 2.4);
+    } else {
+      leg(-6, 5, liftA, 0.8);
+      leg(1, 5, liftB, 0.8);
+    }
+
+    ctx.save();
+    ctx.translate(0, -bob * S);
+
+    if (dir === 'down') {
+      // вид спереди: рюкзак выглядывает из-за плеч
+      packShape(-14, -35, 28, 22);
+      rb(-10, -30, 20, 19, C.shirt, 4);                         // туловище
+      rb(-13.5, -29 + ph * 1.8, 4, 13, C.shirtD, 2);            // руки
+      rb(9.5, -29 - ph * 1.8, 4, 13, C.shirtD, 2);
+      dot(-11.5, -15 + ph * 1.8, 2.3, C.skin);
+      dot(11.5, -15 - ph * 1.8, 2.3, C.skin);
+      rb(-7.5, -30, 3, 14, C.strap, 1);                         // лямки рюкзака
+      rb(4.5, -30, 3, 14, C.strap, 1);
+      rb(-10, -14, 20, 3, C.belt, 0.6);                         // пояс
+      rb(-1.6, -14.2, 3.2, 3.4, C.gold, 0.6);
+      beltSaw(-7.5); beltHammer(7.5);
+      rb(-7, -44, 14, 13, C.skin, 4);                           // голова
+      rb(-8, -47, 16, 7, C.cap, 4);
+      rb(-8.5, -41.5, 17, 2.8, C.capD, 1.2);
+      rb(-4, -37.5, 2.2, 3, '#222', 0.8); rb(1.8, -37.5, 2.2, 3, '#222', 0.8);
+      rb(-1.5, -33.4, 3, 1, '#a5614a', 0.5);
+    } else if (dir === 'up') {
+      // вид сзади: рюкзак закрывает спину
+      rb(-10, -30, 20, 19, C.shirt, 4);
+      rb(-10, -14, 20, 3, C.belt, 0.6);
+      packShape(-12, -35, 24, 21);
+      rb(-13.5, -29 + ph * 1.8, 4, 13, C.shirtD, 2);
+      rb(9.5, -29 - ph * 1.8, 4, 13, C.shirtD, 2);
+      dot(-11.5, -15 + ph * 1.8, 2.3, C.skin);
+      dot(11.5, -15 - ph * 1.8, 2.3, C.skin);
+      beltSaw(-7.5); beltHammer(7.5);
+      rb(-7, -44, 14, 13, C.hair, 4);
+      rb(-8, -47, 16, 8, C.cap, 4);
+      rb(-8, -40, 16, 1.8, C.capD, 0.6);
+    } else {
+      // вид сбоку (смотрит вправо): рюкзак за спиной
+      packShape(-18, -34, 13, 21);
+      rb(-6, -30, 12, 19, C.shirt, 4);
+      rb(-6.5, -30, 3, 13, C.strap, 1);
+      rb(-6, -14, 12, 3, C.belt, 0.6);
+      beltSaw(-3.5); beltHammer(2);
+      rb(-2.5 - ph * 3, -29, 5, 13, C.shirtD, 2);               // рука
+      dot(0 - ph * 3, -15, 2.3, C.skin);
+      rb(-6, -44, 13, 13, C.skin, 4);
+      rb(-6.5, -43, 5, 9, C.hair, 3);
+      rb(-7, -47, 14, 7, C.cap, 4);
+      rb(3, -41.5, 7, 2.8, C.capD, 1.2);
+      rb(2.6, -37.5, 2.2, 3, '#222', 0.8);
+    }
+
+    // предмет в руке: инструмент замахивается, остальное (например факел) просто держится
+    const tool = toolInfo();
+    if (tool.item && !hero.swim) {
+      const p = swingT > 0 && tool.shape ? 1 - swingT / SWING_TIME : -1;
+      const ang = p < 0 ? 0.35 : -1.0 + 2.3 * p;
+      ctx.save();
+      if (dir === 'side') ctx.translate(5 * S, -15 * S);
+      else { ctx.translate(hero.face * 12.5 * S, -15 * S); ctx.scale(hero.face, 1); }
+      ctx.rotate(ang);
+      ctx.translate(0, -12 * S);
+      if (tool.shape) drawToolShape(tool.shape, 28 * S, tool.head);
+      else drawItemIcon(tool.item, 0, -2 * S, 26 * S);
+      ctx.restore();
+    }
+
+    ctx.restore();
+    ctx.restore();
+  }
+
+  // ---------- Окна настроек и управления ----------
+  const PW = 340;                                   // ширина окна (потом ужимается под экран)
+  const CLOSE_R = { x: PW - 44, y: 8, w: 36, h: 36 };
+  const BACK_R = { x: 8, y: 8, w: 36, h: 36 };
+  const VOL_Y = 88, VIB_Y = 168;
+  const MENU_R = { x: 16, y: 236, w: PW - 32, h: 48 };
+  const SET_H = 300, CTL_H = 586;
+  // окно крафта: заголовок, вкладки, прокручиваемый список рецептов
+  const CT_Y = 52, CT_H = 30, LIST_Y = 90, ROW_H = 68, LIST_H = 5 * ROW_H;
+  const craftH = () => LIST_Y + LIST_H + 8;
+  let craftTab = 'base', craftScroll = 0, craftDrag = null;
+  const craftList = () => { const o = []; RECIPES.forEach((r, i) => { if (r.cat === craftTab) o.push(i); }); return o; };
+  const craftMax = () => Math.max(0, craftList().length * ROW_H - LIST_H);
+  const tabRect = k => { const n = CRAFT_TABS.length, g = 4, w = (PW - 24 - g * (n - 1)) / n; return { x: 12 + k * (w + g), y: CT_Y, w, h: CT_H }; };
+  const craftBtn = j => ({ x: PW - 96, y: LIST_Y + j * ROW_H + 12 - craftScroll, w: 76, h: 38 });   // j = номер в списке вкладки
+  const VIB_NAMES = ['Выкл', 'Слабая', 'Средняя', 'Сильная'];
+  const CONTROLS = [
+    { keys: ['W', 'A', 'S', 'D', 'или', '←', '↑', '↓', '→'], text: 'Ходьба' },
+    { keys: ['Пробел', 'или', 'E'], text: 'Действие: добыть, поставить, использовать' },
+    { keys: ['1', '2', '…', '6'], text: 'Выбрать ячейку (1 - руки)' },
+    { keys: ['I', 'или', 'B'], text: 'Открыть рюкзак' },
+    { keys: ['C'], text: 'Открыть крафт' },
+    { keys: ['H'], text: 'Режим стройки (1-5 - деталь)' },
+    { keys: ['F'], text: 'Съесть еду из рюкзака' },
+    { keys: ['Esc'], text: 'Настройки / закрыть окно' },
+    { keys: ['Мышь'], text: 'Зажать и тянуть: идти. Клик: кнопки на экране' },
+  ];
+
+  function panelBox(ph) {
+    const k = Math.min(1, (W - 16) / PW, (H - 16) / ph);
+    return { x: (W - PW * k) / 2, y: (H - ph * k) / 2, k, ph };
+  }
+  function blockRect(i, n, y) {
+    const x0 = 76, total = PW - 152, gap = 6, bw = (total - gap * (n - 1)) / n;
+    return { x: x0 + i * (bw + gap), y, w: bw, h: 40 };
+  }
+  function setVol(v) { cfg.vol = Math.max(0, Math.min(5, v)); saveCfg(); sfx('click'); }
+  function setVib(v) { cfg.vib = Math.max(0, Math.min(3, v)); saveCfg(); vibrate(false); }
+
+  function settingsTap(px, py) {
+    if (scr === 'craft') {
+      const cb = panelBox(craftH());
+      const cx = (px - cb.x) / cb.k, cy = (py - cb.y) / cb.k;
+      const onX = cx >= CLOSE_R.x && cx <= CLOSE_R.x + CLOSE_R.w && cy >= CLOSE_R.y && cy <= CLOSE_R.y + CLOSE_R.h;
+      const onGear = px >= UI.gear.x && px <= UI.gear.x + UI.gear.w && py >= UI.gear.y && py <= UI.gear.y + UI.gear.h;
+      const onBag = px >= UI.bag.x && px <= UI.bag.x + UI.bag.w && py >= UI.bag.y && py <= UI.bag.y + UI.bag.h;
+      const onCraft = px >= UI.craft.x && px <= UI.craft.x + UI.craft.w && py >= UI.craft.y && py <= UI.craft.y + UI.craft.h;
+      if (onGear) openModal('settings');
+      else if (onBag) openModal('bag');
+      else if (onCraft) closeModal();
+      else if (cx < 0 || cy < 0 || cx > PW || cy > cb.ph || onX) closeModal();
+      else {
+        for (let k = 0; k < CRAFT_TABS.length; k++) {
+          const t = tabRect(k);
+          if (cx >= t.x && cx <= t.x + t.w && cy >= t.y && cy <= t.y + t.h) {
+            if (craftTab !== CRAFT_TABS[k][0]) { craftTab = CRAFT_TABS[k][0]; craftScroll = 0; }
+            sfx('click'); return;
+          }
+        }
+        if (cy >= LIST_Y && cy <= LIST_Y + LIST_H) {
+          const lst = craftList();
+          for (let j = 0; j < lst.length; j++) {
+            const r = craftBtn(j);
+            if (cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h) { craftRecipe(lst[j]); break; }
+          }
+        }
+      }
+      return;
+    }
+    const ctl = scr === 'controls';
+    const b = panelBox(ctl ? CTL_H : SET_H);
+    const lx = (px - b.x) / b.k, ly = (py - b.y) / b.k;
+    const hit = r => lx >= r.x && lx <= r.x + r.w && ly >= r.y && ly <= r.y + r.h;
+    if (lx < 0 || ly < 0 || lx > PW || ly > b.ph || hit(CLOSE_R)) { closeModal(); return; }
+    if (ctl) { if (hit(BACK_R)) openModal('settings'); return; }
+    if (hit({ x: 16, y: VOL_Y, w: 48, h: 40 })) return setVol(cfg.vol - 1);
+    if (hit({ x: PW - 64, y: VOL_Y, w: 48, h: 40 })) return setVol(cfg.vol + 1);
+    for (let i = 0; i < 5; i++) if (hit(blockRect(i, 5, VOL_Y))) return setVol(i + 1);
+    if (hit({ x: 16, y: VIB_Y, w: 48, h: 40 })) return setVib(cfg.vib - 1);
+    if (hit({ x: PW - 64, y: VIB_Y, w: 48, h: 40 })) return setVib(cfg.vib + 1);
+    for (let i = 0; i < 3; i++) if (hit(blockRect(i, 3, VIB_Y))) return setVib(i + 1);
+    if (hit(MENU_R)) openModal('controls');
+  }
+
+  function rr(x, y, w, h, r, fill, stroke, lw) {
+    ctx.beginPath(); ctx.roundRect(x, y, w, h, r);
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw || 1.5; ctx.stroke(); }
+  }
+  function drawGear(x, y, size) {
+    const r = size * 0.32, R = size * 0.46;
+    ctx.save(); ctx.translate(x, y);
+    ctx.fillStyle = '#c4cad3';
+    for (let i = 0; i < 8; i++) {
+      ctx.save(); ctx.rotate(i * Math.PI / 4);
+      ctx.beginPath(); ctx.roundRect(-size * 0.09, -R, size * 0.18, R - r + 2, 2); ctx.fill();
+      ctx.restore();
+    }
+    ctx.beginPath(); ctx.arc(0, 0, r + 1, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#2a2a2e';
+    ctx.beginPath(); ctx.arc(0, 0, size * 0.14, 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+  function drawLevel(label, valueText, y, n, level) {
+    ctx.fillStyle = '#fff'; ctx.font = '17px sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(label, 20, y - 14);
+    ctx.fillStyle = '#f0922e'; ctx.font = 'bold 16px sans-serif'; ctx.textAlign = 'right';
+    ctx.fillText(valueText, PW - 20, y - 14);
+    const btn = (x, ch, on) => {
+      rr(x, y, 48, 40, 10, on ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.06)');
+      ctx.fillStyle = on ? '#fff' : 'rgba(255,255,255,0.3)';
+      ctx.font = 'bold 26px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(ch, x + 24, y + 21);
+    };
+    btn(16, '−', level > 0); btn(PW - 64, '+', level < n);
+    for (let i = 0; i < n; i++) {
+      const r = blockRect(i, n, y);
+      rr(r.x, r.y, r.w, r.h, 8, i < level ? '#f0922e' : 'rgba(255,255,255,0.14)');
+    }
+  }
+
+  // Значок крафта: пила и молоток крест-накрест (как на поясе героя). (x, y) - центр
+  function drawCraftIcon(x, y, size) {
+    ctx.save(); ctx.translate(x, y);
+    const u = size / 40; ctx.scale(u, u);
+    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    // пила
+    ctx.save(); ctx.rotate(-0.62);
+    ctx.beginPath(); ctx.roundRect(-4.5, -19, 9, 12, 3.5); ctx.fillStyle = '#8a5a2b'; ctx.fill();
+    ctx.strokeStyle = '#4f3216'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-5.5, -7); ctx.lineTo(6.5, -7); ctx.lineTo(1.5, 19); ctx.lineTo(-5.5, 12); ctx.closePath();
+    ctx.fillStyle = '#c4cad3'; ctx.fill(); ctx.strokeStyle = '#6c737d'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.strokeStyle = '#6c737d'; ctx.lineWidth = 2; ctx.setLineDash([2, 2]);          // зубья
+    ctx.beginPath(); ctx.moveTo(6.5, -7); ctx.lineTo(1.5, 19); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
+    // молоток
+    ctx.save(); ctx.rotate(0.62);
+    ctx.strokeStyle = '#4f3216'; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(0, 19); ctx.stroke();
+    ctx.strokeStyle = '#a06b34'; ctx.lineWidth = 3.8; ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(0, 19); ctx.stroke();
+    ctx.beginPath(); ctx.roundRect(-10, -19, 20, 10, 2.5); ctx.fillStyle = '#aeb5bf'; ctx.fill();
+    ctx.strokeStyle = '#5a6068'; ctx.lineWidth = 1.5; ctx.stroke();
+    ctx.fillStyle = '#e4e8ee'; ctx.fillRect(-8, -17.5, 16, 2.6);
+    ctx.restore();
+    ctx.restore();
+  }
+
+  function drawCraft() {
+    const b = panelBox(craftH());
+    ctx.fillStyle = 'rgba(0,0,0,0.5)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.save(); ctx.translate(b.x, b.y); ctx.scale(b.k, b.k);
+    rr(0, 0, PW, b.ph, 16, 'rgba(30,30,34,0.97)', 'rgba(255,255,255,0.35)', 2);
+    drawCraftIcon(34, 26, 30);
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 20px sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText('Крафт', 62, 26);
+    const c = CLOSE_R;
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(c.x + 10, c.y + 10); ctx.lineTo(c.x + c.w - 10, c.y + c.h - 10);
+    ctx.moveTo(c.x + c.w - 10, c.y + 10); ctx.lineTo(c.x + 10, c.y + c.h - 10);
+    ctx.stroke();
+    // вкладки
+    CRAFT_TABS.forEach(([key, label], k) => {
+      const t = tabRect(k), on = key === craftTab;
+      rr(t.x, t.y, t.w, t.h, 8, on ? '#f0922e' : 'rgba(255,255,255,0.1)');
+      ctx.fillStyle = on ? '#fff' : 'rgba(255,255,255,0.7)'; ctx.font = 'bold 12px sans-serif';
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(label, t.x + t.w / 2, t.y + t.h / 2 + 1, t.w - 4);
+    });
+    // список рецептов (обрезается по окну и прокручивается)
+    const lst = craftList();
+    ctx.save(); ctx.beginPath(); ctx.rect(8, LIST_Y, PW - 16, LIST_H); ctx.clip();
+    lst.forEach((ri, j) => {
+      const r = RECIPES[ri], ry = LIST_Y + j * ROW_H - craftScroll;
+      if (ry > LIST_Y + LIST_H || ry + 62 < LIST_Y) return;
+      const ok = canCraft(r), have = hasIngredients(r);
+      const flash = nowS - (craftFlash[ri] === undefined ? -9 : craftFlash[ri]) < 0.35;
+      rr(12, ry, PW - 28, 62, 10, flash ? 'rgba(110,200,110,0.3)' : 'rgba(255,255,255,0.08)');
+      rr(20, ry + 11, 40, 40, 8, 'rgba(0,0,0,0.28)');
+      drawItemIcon(r.out[0], 40, ry + 31, 34);
+      ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 15px sans-serif';
+      ctx.fillText(ITEMS[r.out[0]].name + ' ×' + r.out[1], 68, ry + 19, 168);
+      let ix = 68;
+      for (const [it, n] of r.in) {                     // что нужно: есть / надо
+        const cnt = countItem(it);
+        drawItemIcon(it, ix + 9, ry + 43, 18);
+        const txt = Math.min(cnt, 99) + '/' + n;
+        ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'left';
+        ctx.fillStyle = cnt >= n ? '#fff' : '#ff6b5e';
+        ctx.fillText(txt, ix + 21, ry + 43);
+        ix += 21 + ctx.measureText(txt).width + 9;
+      }
+      const bt = craftBtn(j);
+      rr(bt.x, bt.y, bt.w, bt.h, 10, ok ? '#f0922e' : 'rgba(255,255,255,0.12)', ok ? '#fff' : 'rgba(255,255,255,0.2)', 2);
+      ctx.fillStyle = ok ? '#fff' : 'rgba(255,255,255,0.4)';
+      ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(!ok && have ? 'Нет места' : 'Создать', bt.x + bt.w / 2, bt.y + bt.h / 2 + 1, bt.w - 8);
+    });
+    ctx.restore();
+    const mx = craftMax();                              // полоса прокрутки
+    if (mx > 0) {
+      const th = Math.max(26, LIST_H * LIST_H / (lst.length * ROW_H));
+      rr(PW - 11, LIST_Y + (LIST_H - th) * craftScroll / mx, 4, th, 2, 'rgba(255,255,255,0.4)');
+    }
+    ctx.restore();
+  }
+
+  function drawSettings() {
+    if (scr === 'craft') { drawCraft(); return; }
+    const ctl = scr === 'controls';
+    const b = panelBox(ctl ? CTL_H : SET_H);
+    ctx.fillStyle = 'rgba(0,0,0,0.5)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.save(); ctx.translate(b.x, b.y); ctx.scale(b.k, b.k);
+    rr(0, 0, PW, b.ph, 16, 'rgba(30,30,34,0.97)', 'rgba(255,255,255,0.35)', 2);
+
+    // крестик
+    const c = CLOSE_R;
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(c.x + 10, c.y + 10); ctx.lineTo(c.x + c.w - 10, c.y + c.h - 10);
+    ctx.moveTo(c.x + c.w - 10, c.y + 10); ctx.lineTo(c.x + 10, c.y + c.h - 10);
+    ctx.stroke();
+
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 20px sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+
+    if (ctl) {
+      const a = BACK_R;                                 // стрелка "назад"
+      ctx.beginPath();
+      ctx.moveTo(a.x + 22, a.y + 9); ctx.lineTo(a.x + 12, a.y + 18); ctx.lineTo(a.x + 22, a.y + 27);
+      ctx.stroke();
+      ctx.fillText('Управление', 54, 26);
+      CONTROLS.forEach((r, i) => {
+        const ry = 56 + i * 58;
+        rr(12, ry, PW - 24, 52, 10, 'rgba(255,255,255,0.08)');
+        let cx = 24;
+        for (const tk of r.keys) {
+          if (tk === 'или') {
+            ctx.font = '13px sans-serif'; ctx.fillStyle = 'rgba(255,255,255,0.55)';
+            ctx.textAlign = 'left'; ctx.fillText('или', cx + 2, ry + 20);
+            cx += 34; continue;
+          }
+          ctx.font = 'bold 14px sans-serif';
+          const w = Math.max(24, ctx.measureText(tk).width + 14);
+          rr(cx, ry + 9, w, 24, 6, '#8a8a92');
+          rr(cx, ry + 7, w, 24, 6, '#f2f2f5');
+          ctx.fillStyle = '#222'; ctx.textAlign = 'center';
+          ctx.fillText(tk, cx + w / 2, ry + 19.5);
+          cx += w + 4;
+        }
+        ctx.font = '13px sans-serif'; ctx.fillStyle = 'rgba(255,255,255,0.75)';
+        ctx.textAlign = 'left';
+        ctx.fillText(r.text, 24, ry + 42, PW - 48);
+      });
+    } else {
+      drawGear(32, 26, 28);
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 20px sans-serif';
+      ctx.textAlign = 'left'; ctx.fillText('Настройки', 54, 26);
+      drawLevel('Громкость', cfg.vol === 0 ? 'Выкл' : cfg.vol + ' из 5', VOL_Y, 5, cfg.vol);
+      drawLevel('Вибрация', VIB_NAMES[cfg.vib], VIB_Y, 3, cfg.vib);
+      ctx.font = '12px sans-serif'; ctx.fillStyle = 'rgba(255,255,255,0.5)';
+      ctx.textAlign = 'center'; ctx.fillText('Вибрация работает на телефонах с Android', PW / 2, 221);
+      const m = MENU_R;
+      rr(m.x, m.y, m.w, m.h, 12, 'rgba(255,255,255,0.14)', 'rgba(255,255,255,0.35)', 1.5);
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 18px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('Управление', PW / 2 - 8, m.y + m.h / 2 + 1);
+      ctx.font = 'bold 22px sans-serif'; ctx.textAlign = 'right';
+      ctx.fillText('›', m.x + m.w - 18, m.y + m.h / 2);
+    }
+    ctx.restore();
+  }
+
+  // ---------- Значки добычи (рисуются кодом, в рамке 40x40 вокруг центра) ----------
+  function poly(pts, fill, stroke, lw) {
+    ctx.beginPath(); pts.forEach((q, i) => i ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1])); ctx.closePath();
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw || 2; ctx.stroke(); }
+  }
+  function ell(x, y, rx, ry, fill, stroke, lw, rot) {
+    ctx.beginPath(); ctx.ellipse(x, y, rx, ry, rot || 0, 0, Math.PI * 2);
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw || 2; ctx.stroke(); }
+  }
+  function boneIcon(x0, y0, x1, y1) {                       // кость с двумя шишками на конце
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#8f8670'; ctx.lineWidth = 7;
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    ctx.strokeStyle = '#f3ead7'; ctx.lineWidth = 4.6;
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+    ell(x1 - 2.5, y1 + 1.5, 3.4, 3.4, '#f3ead7', '#8f8670', 1.4);
+    ell(x1 + 1.2, y1 + 3.6, 3.4, 3.4, '#f3ead7', '#8f8670', 1.4);
+  }
+  // ---------- Значки новых предметов (рисуются кодом по виду ic) ----------
+  function kShade(hex, a) {                                  // a > 0 светлее, a < 0 темнее
+    const n = parseInt(hex.slice(1), 16), f = v => Math.max(0, Math.min(255, Math.round(a >= 0 ? v + (255 - v) * a : v * (1 + a))));
+    return 'rgb(' + f(n >> 16) + ',' + f((n >> 8) & 255) + ',' + f(n & 255) + ')';
+  }
+  const kLerp = (p, q, t) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
+  const kFace = (f, u, v) => kLerp(kLerp(f[0], f[1], u), kLerp(f[3], f[2], u), v);   // точка на грани куба
+  function kSeg(x1, y1, x2, y2, col, w) { ctx.strokeStyle = col; ctx.lineWidth = w; ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); }
+  function kBox(x, y, w, h, fill, stroke, lw, r) {
+    ctx.beginPath(); ctx.roundRect(x, y, w, h, r === undefined ? 1.5 : r);
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw || 1.6; ctx.stroke(); }
+  }
+  // куб: (cx, cy) - центр верхней грани, s - полуширина, hh - высота
+  function kCube(cx, cy, s, hh, c, pat) {
+    const A = [cx - s, cy], B = [cx, cy + s / 2], C = [cx, cy + s / 2 + hh], D = [cx - s, cy + hh];
+    const A2 = [cx + s, cy], D2 = [cx + s, cy + hh], T = [cx, cy - s / 2];
+    const q = { left: [A, B, C, D], right: [B, A2, D2, C], top: [T, A2, B, A] }, dk = kShade(c, -0.55);
+    poly(q.left, kShade(c, -0.15)); poly(q.right, kShade(c, -0.35)); poly(q.top, kShade(c, 0.2));
+    if (pat === 'planks' || pat === 'bricks') {
+      const n = hh < 12 ? 2 : (pat === 'planks' ? 3 : 4);
+      ctx.strokeStyle = kShade(c, -0.5); ctx.lineWidth = 1.1;
+      for (const f of [q.left, q.right]) {
+        for (let k = 1; k < n; k++) { const p = kFace(f, 0, k / n), r = kFace(f, 1, k / n); ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(r[0], r[1]); ctx.stroke(); }
+        if (pat === 'bricks') for (let k = 0; k < n; k++) {
+          const u = k % 2 ? 0.3 : 0.68, p = kFace(f, u, k / n), r = kFace(f, u, (k + 1) / n);
+          ctx.beginPath(); ctx.moveTo(p[0], p[1]); ctx.lineTo(r[0], r[1]); ctx.stroke();
+        }
+      }
+    }
+    poly(q.left, null, dk, 1.7); poly(q.right, null, dk, 1.7); poly(q.top, null, dk, 1.7);
+    return q;
+  }
+  function drawKind(it) {
+    const c = it.c, ic = it.ic, dk = kShade(c, -0.55), HC = '#8a5a2b', HD = '#4f3216';
+    switch (ic) {
+      case 'cube': {
+        const q = kCube(0, -10, 15, 21, c, it.pat), P = (f, u, v) => kFace(f, u, v);
+        if (it.deco === 'chest') {                            // сундук: крышка и замок
+          for (const f of [q.left, q.right]) { const p = P(f, 0, 0.3), r = P(f, 1, 0.3); kSeg(p[0], p[1], r[0], r[1], dk, 1.8); }
+          kBox(-2.5, 1, 5, 7, '#d9dde3', '#5a6068', 1.3, 1);
+        } else if (it.deco === 'furnace') {                          // печь: топка
+          const f = q.left;
+          poly([P(f, .18, .4), P(f, .82, .4), P(f, .82, .88), P(f, .18, .88)], '#1b1b20', '#0d0d10', 1.5);
+          poly([P(f, .3, .66), P(f, .7, .66), P(f, .7, .84), P(f, .3, .84)], '#f08a24');
+        } else if (it.deco === 'smith') {                            // кузнечный стол: тёмная столешница
+          poly(q.top, '#3b3f47', dk, 1.7);
+          const [T, A2, B, A] = q.top, m = kLerp(A, A2, 0.5);
+          poly([kLerp(m, T, 0.15), kLerp(m, A2, 0.55), kLerp(m, B, 0.15), kLerp(m, A, 0.55)], '#6c737d');
+        } else if (it.deco === 'cutter') {                           // камнерез: пила-диск
+          ell(0, -10, 9, 4.8, '#d3d8df', '#5a6068', 1.5); ell(0, -10, 2.2, 1.2, '#5a6068');
+        } else if (it.deco === 'carved') {                           // резные кирпичи
+          for (const f of [q.left, q.right]) poly([P(f, .2, .2), P(f, .8, .2), P(f, .8, .8), P(f, .2, .8)], null, dk, 1.5);
+        } else if (it.deco === 'shine') {                            // железный блок: блик
+          kSeg(-9, -12, -1, -8, '#ffffff', 2);
+        }
+        break;
+      }
+      case 'slab': kCube(0, -3, 15, 9, c, it.pat); break;
+      case 'stairs': kCube(0, 0, 15, 11, c, it.pat); kCube(0, -13.75, 7.5, 10, c, it.pat); break;
+      case 'wall': kCube(0, -8, 9, 22, c, it.pat); break;
+      case 'plate': kCube(0, 0, 14, 4, c, null); break;
+      case 'button': kCube(0, 1, 8, 6, c, null); break;
+      case 'carpet': kCube(0, 0, 16, 3, c, null); break;
+      case 'fence': {
+        kBox(-14, -9, 28, 4.5, c, dk, 1.5); kBox(-14, 3, 28, 4.5, c, dk, 1.5);
+        kBox(-11, -17, 5.5, 34, c, dk, 1.7); kBox(5.5, -17, 5.5, 34, c, dk, 1.7);
+        break;
+      }
+      case 'gate': {
+        kBox(-5, -9, 4, 22, c, dk, 1.4); kBox(1, -9, 4, 22, c, dk, 1.4);
+        kBox(-12, -7, 24, 4, c, dk, 1.4); kBox(-12, 3, 24, 4, c, dk, 1.4);
+        kBox(-17, -16, 6, 33, c, dk, 1.7); kBox(11, -16, 6, 33, c, dk, 1.7);
+        break;
+      }
+      case 'door': {
+        kBox(-9.5, -17, 19, 34, c, dk, 2, 2);
+        if (it.metal) {
+          kBox(-6, -13, 12, 11, kShade(c, -0.12), dk, 1.3, 1); kBox(-6, 1, 12, 12, kShade(c, -0.12), dk, 1.3, 1);
+          ell(5, -1, 1.7, 1.7, '#5a6068');
+        } else {
+          kBox(-6, -13, 12, 11, kShade(c, -0.18), dk, 1.3, 1); kBox(-6, 1, 12, 12, kShade(c, -0.18), dk, 1.3, 1);
+          ell(5, -1, 1.8, 1.8, '#d9dde3', '#5a6068', 1);
+        }
+        break;
+      }
+      case 'trapdoor': {
+        const q = kCube(0, -3, 17, 4, c, null), [T, A2, B, A] = q.top, a = kLerp(T, A2, .5), b = kLerp(A, B, .5), d = kLerp(A2, B, .5), e = kLerp(T, A, .5);
+        kSeg(a[0], a[1], b[0], b[1], dk, 1.4); kSeg(d[0], d[1], e[0], e[1], dk, 1.4);
+        if (it.metal) { ell(0, -3, 1.6, 1, '#5a6068'); }
+        break;
+      }
+      case 'sign': {
+        kBox(-2.5, 0, 5, 17, HC, HD, 1.5, 1);
+        kBox(-16, -16, 32, 17, c, kShade(c, -0.55), 2, 2);
+        kSeg(-10, -10, 10, -10, kShade(c, -0.45), 1.6); kSeg(-10, -5, 6, -5, kShade(c, -0.45), 1.6);
+        break;
+      }
+      case 'boat': {
+        if (it.deco === 'chest') kCube(0, -13, 7.5, 9, '#a8742f', 'planks');
+        ctx.beginPath(); ctx.moveTo(-19, -4); ctx.lineTo(19, -4); ctx.quadraticCurveTo(15, 15, 0, 15); ctx.quadraticCurveTo(-15, 15, -19, -4); ctx.closePath();
+        ctx.fillStyle = c; ctx.fill(); ctx.strokeStyle = kShade(c, -0.55); ctx.lineWidth = 2; ctx.stroke();
+        ell(0, -4, 18.5, 4.2, kShade(c, -0.4), kShade(c, -0.55), 1.8);
+        kSeg(-10, 5, 10, 5, kShade(c, -0.3), 1.4);
+        break;
+      }
+      case 'ladder': {
+        for (const y of [-13, -4, 5, 14]) kBox(-10, y, 20, 3.6, c, HD, 1.2, 1);
+        kBox(-11, -17, 4.5, 34, c, HD, 1.5, 1); kBox(6.5, -17, 4.5, 34, c, HD, 1.5, 1);
+        break;
+      }
+      case 'bowl': {
+        ctx.beginPath(); ctx.moveTo(-16, -3); ctx.quadraticCurveTo(-14, 15, 0, 15); ctx.quadraticCurveTo(14, 15, 16, -3); ctx.closePath();
+        ctx.fillStyle = c; ctx.fill(); ctx.strokeStyle = kShade(c, -0.55); ctx.lineWidth = 2; ctx.stroke();
+        ell(0, -3, 16, 5.5, kShade(c, -0.25), kShade(c, -0.55), 1.8); ell(0, -2.5, 11.5, 3.3, kShade(c, -0.55));
+        break;
+      }
+      case 'pick': case 'axe': case 'shovel': case 'hoe': case 'sword': {
+        ctx.rotate(0.785);
+        if (ic !== 'sword') { kSeg(0, 19, 0, -6, HD, 6.2); kSeg(0, 19, 0, -6, HC, 3.6); }
+        if (ic === 'pick') {
+          ctx.beginPath(); ctx.moveTo(-15, -2); ctx.quadraticCurveTo(0, -21, 15, -2);
+          ctx.strokeStyle = dk; ctx.lineWidth = 8; ctx.stroke(); ctx.strokeStyle = c; ctx.lineWidth = 4.8; ctx.stroke();
+        } else if (ic === 'axe') poly([[1, -17], [12, -18], [16, -8], [12, -1], [1, -3]], c, dk, 1.8);
+        else if (ic === 'shovel') kBox(-5.5, -21, 11, 16, c, dk, 1.8, 5);
+        else if (ic === 'hoe') poly([[-2, -18], [14, -18], [14, -7], [9, -7], [9, -13], [-2, -13]], c, dk, 1.6);
+        else {
+          poly([[0, -21], [4.5, -16], [4.5, 4], [-4.5, 4], [-4.5, -16]], c, dk, 1.6);
+          kSeg(-1.4, -15, -1.4, 2, kShade(c, 0.5), 1.4);
+          kBox(-9, 3.5, 18, 4, '#7a5a30', HD, 1.4, 1); kBox(-2.2, 7.5, 4.4, 9, HC, HD, 1.2, 1); ell(0, 18, 3, 3, '#7a5a30', HD, 1.2);
+        }
+        break;
+      }
+      case 'helmet': {
+        ctx.beginPath(); ctx.moveTo(-14, 13); ctx.lineTo(-14, -4); ctx.arc(0, -4, 14, Math.PI, 0); ctx.lineTo(14, 13); ctx.lineTo(7, 13); ctx.lineTo(7, 3); ctx.lineTo(-7, 3); ctx.lineTo(-7, 13); ctx.closePath();
+        ctx.fillStyle = c; ctx.fill(); ctx.strokeStyle = dk; ctx.lineWidth = 2; ctx.stroke();
+        ctx.beginPath(); ctx.arc(0, -4, 9, Math.PI * 1.1, Math.PI * 1.75); ctx.strokeStyle = kShade(c, 0.6); ctx.lineWidth = 2; ctx.stroke();
+        break;
+      }
+      case 'chestplate': {
+        poly([[-8, -16], [-4, -12], [4, -12], [8, -16], [17, -10], [13, -1], [8, -3], [8, 16], [-8, 16], [-8, -3], [-13, -1], [-17, -10]], c, dk, 2);
+        kSeg(0, -10, 0, 16, kShade(c, -0.3), 1.4); kSeg(-6, -8, -6, 3, kShade(c, 0.5), 1.6);
+        break;
+      }
+      case 'leggings': {
+        poly([[-12, -16], [12, -16], [13, 17], [3, 17], [0, -3], [-3, 17], [-13, 17]], c, dk, 2);
+        kSeg(-12, -11, 12, -11, kShade(c, -0.35), 2); kSeg(-8, -6, -9, 10, kShade(c, 0.5), 1.6);
+        break;
+      }
+      case 'boots': {
+        for (const sx of [1, -1]) {
+          ctx.save(); ctx.scale(sx, 1);
+          poly([[-16, -12], [-3.5, -12], [-3.5, 4], [1.5, 7], [1.5, 16], [-16, 16]], c, dk, 2);
+          kSeg(-16, -7, -3.5, -7, kShade(c, -0.3), 1.6);
+          ctx.restore();
+        }
+        break;
+      }
+      case 'shield': {
+        poly([[-13, -15], [13, -15], [13, 3], [0, 18], [-13, 3]], c, '#aab1ba', 3.2);
+        kSeg(-4.5, -15, -4.5, 11, kShade(c, -0.35), 1.2); kSeg(4.5, -15, 4.5, 11, kShade(c, -0.35), 1.2);
+        ell(0, -2, 4.6, 4.6, '#d3d8df', '#5a6068', 1.5);
+        break;
+      }
+      case 'bucket': {
+        poly([[-13, -8], [13, -8], [9, 15], [-9, 15]], c, dk, 2);
+        ctx.beginPath(); ctx.arc(0, -9, 13, Math.PI * 1.05, Math.PI * 1.95); ctx.strokeStyle = dk; ctx.lineWidth = 2; ctx.stroke();
+        ell(0, -8, 13, 3.6, kShade(c, -0.4), dk, 1.8);
+        break;
+      }
+      case 'shears': {
+        kSeg(-11, 14, 9, -15, dk, 7); kSeg(11, 14, -9, -15, dk, 7);
+        kSeg(-11, 14, 9, -15, c, 4.4); kSeg(11, 14, -9, -15, c, 4.4);
+        ell(-11, 13, 4.6, 4.6, null, '#7a5a30', 3); ell(11, 13, 4.6, 4.6, null, '#7a5a30', 3); ell(0, 0, 2.2, 2.2, dk);
+        break;
+      }
+      case 'rail': {
+        for (const y of [-15, -6, 3, 12]) kBox(-14, y, 28, 4.4, HC, HD, 1.2, 1);
+        kBox(-10, -17, 3.8, 34, c, dk, 1.3, 1); kBox(6.2, -17, 3.8, 34, c, dk, 1.3, 1);
+        break;
+      }
+      case 'minecart': {
+        if (it.deco === 'chest') kCube(0, -12, 7.5, 9, '#a8742f', 'planks');
+        else if (it.deco === 'furnace') kCube(0, -12, 7.5, 9, '#a2a9b3', 'bricks');
+        else if (it.deco === 'hopper') poly([[-9, -16], [9, -16], [9, -12], [3, -6], [-3, -6], [-9, -12]], '#6c737d', '#2b2f36', 1.5);
+        poly([[-17, -9], [17, -9], [12, 8], [-12, 8]], c, dk, 2);
+        kSeg(-15, -6, 15, -6, kShade(c, -0.3), 1.6);
+        ell(-8, 11, 4.6, 4.6, '#2f3138', '#101114', 1.6); ell(8, 11, 4.6, 4.6, '#2f3138', '#101114', 1.6);
+        break;
+      }
+      case 'hopper': {
+        poly([[-16, -14], [16, -14], [16, -8], [6, 5], [6, 16], [-6, 16], [-6, 5], [-16, -8]], c, dk, 2);
+        kSeg(-16, -11, 16, -11, kShade(c, -0.45), 3.2); kSeg(-9, -5, 9, -5, kShade(c, 0.35), 1.4);
+        break;
+      }
+      case 'cauldron': {
+        kBox(-14, 13, 6, 5, c, dk, 1.4, 1); kBox(8, 13, 6, 5, c, dk, 1.4, 1);
+        kBox(-14, -10, 28, 25, c, dk, 2, 5);
+        ell(0, -10, 14, 4.2, '#1d1d22', dk, 1.8);
+        break;
+      }
+      case 'bars': {
+        for (const x of [-10, 0, 10]) { kSeg(x, -17, x, 17, dk, 5.4); kSeg(x, -17, x, 17, c, 3.2); }
+        kSeg(-12, -14, 12, -14, dk, 4.6); kSeg(-12, -14, 12, -14, c, 2.6);
+        kSeg(-12, 14, 12, 14, dk, 4.6); kSeg(-12, 14, 12, 14, c, 2.6);
+        break;
+      }
+      case 'anvil': {
+        poly([[-17, -14], [17, -14], [17, -6], [8, -3], [8, 6], [15, 6], [15, 16], [-15, 16], [-15, 6], [-8, 6], [-8, -3], [-17, -6]], c, '#23262b', 2);
+        kSeg(-14, -11, 14, -11, kShade(c, 0.45), 2);
+        break;
+      }
+      case 'lantern': {
+        ctx.beginPath(); ctx.arc(0, -11, 6, Math.PI, 0); ctx.strokeStyle = dk; ctx.lineWidth = 2; ctx.stroke();
+        kBox(-8, -8, 16, 20, '#ffd16a', dk, 2.2, 2); kSeg(0, -8, 0, 12, dk, 1.4);
+        ell(0, 3, 3.3, 5, '#fff2b8');
+        kBox(-10, -12, 20, 4.5, c, dk, 1.6, 1); kBox(-10, 12, 20, 4.5, c, dk, 1.6, 1);
+        break;
+      }
+      case 'chain': {
+        const links = [[-11, 3.9], [0, 1.7], [11, 3.9]];
+        for (const [y, rx] of links) { ell(0, y, rx, 6.6, null, dk, 4.8); ell(0, y, rx, 6.6, null, c, 2.6); }
+        break;
+      }
+      case 'nugget': {
+        ell(0, 3, 9, 7, c, dk, 2); ell(-3, 1, 3.6, 2, kShade(c, 0.6)); ell(8, 8, 3, 2, c, dk, 1.4);
+        break;
+      }
+      case 'bed': {
+        kBox(-17, -4, 34, 19, HC, HD, 2, 3);
+        kBox(-15, -8, 30, 17, '#f1f1ee', '#8f8f8a', 1.5, 3);
+        kBox(-3, -8, 18, 17, c, kShade(c, -0.5), 1.5, 3);
+        kBox(-14, -6, 10, 13, '#ffffff', '#8f8f8a', 1.4, 3);
+        kBox(-17, 13, 5, 5, HD, null, 0, 1); kBox(12, 13, 5, 5, HD, null, 0, 1);
+        break;
+      }
+      case 'banner': {
+        kSeg(0, -18, 0, 18, HD, 4.6); kSeg(0, -18, 0, 18, HC, 2.6);
+        kBox(-12, -18, 24, 3.4, HC, HD, 1.3, 1);
+        poly([[-10, -15], [10, -15], [10, 9], [0, 15], [-10, 9]], c, '#8f8f8a', 1.7);
+        kSeg(-7, -9, 7, -9, '#c8d0da', 2); kSeg(-7, -4, 7, -4, '#c8d0da', 2);
+        break;
+      }
+      case 'painting': {
+        kBox(-16, -13, 32, 26, HC, HD, 2, 2);
+        kBox(-12, -9, 24, 18, '#9ec8e8', '#6c8aa6', 1.2, 1);
+        poly([[-12, 9], [-4, -1], [2, 5], [8, -3], [12, 9]], '#5a9a52');
+        ell(7, -4.5, 2.8, 2.8, '#ffe27a');
+        break;
+      }
+      case 'campfire': {
+        ctx.beginPath(); ctx.moveTo(0, -17); ctx.bezierCurveTo(10, -9, 9, -1, 0, 3); ctx.bezierCurveTo(-9, -1, -10, -9, 0, -17); ctx.closePath();
+        ctx.fillStyle = '#f08a24'; ctx.fill();
+        ctx.beginPath(); ctx.moveTo(0, -11); ctx.bezierCurveTo(4.5, -6, 4, -1, 0, 1); ctx.bezierCurveTo(-4, -1, -4.5, -6, 0, -11); ctx.closePath();
+        ctx.fillStyle = '#ffe27a'; ctx.fill();
+        kSeg(-15, 13, 13, 4, HD, 7.4); kSeg(-15, 13, 13, 4, HC, 4.6);
+        kSeg(15, 13, -13, 4, HD, 7.4); kSeg(15, 13, -13, 4, '#a06b34', 4.6);
+        break;
+      }
+      case 'lever': {
+        kCube(0, 6, 11, 6, c, 'plain');
+        kSeg(0, 5, 10, -13, HD, 6); kSeg(0, 5, 10, -13, HC, 3.4); ell(10, -14, 3.4, 3.4, '#c0392b', '#6e1d15', 1.4);
+        break;
+      }
+      case 'stand': {
+        kCube(0, 12, 12, 3, '#a2a9b3', 'plain');
+        for (const [x1, y1, x2, y2] of [[0, -16, 0, 9], [-11, -10, 11, -10], [-7, -1, 7, -1]]) { kSeg(x1, y1, x2, y2, HD, 5.6); kSeg(x1, y1, x2, y2, c, 3.2); }
+        break;
+      }
+      case 'barrel': {
+        kBox(-12, -16, 24, 33, c, dk, 2, 4);
+        for (const x of [-4, 4]) kSeg(x, -14, x, 15, kShade(c, -0.3), 1.2);
+        kSeg(-12, -8, 12, -8, dk, 2.4); kSeg(-12, 9, 12, 9, dk, 2.4);
+        ell(0, -16, 12, 3.8, kShade(c, -0.5), dk, 1.7);
+        break;
+      }
+      case 'composter': {
+        kBox(-14, -12, 28, 29, c, dk, 2, 3);
+        kBox(-10, -8, 20, 16, '#4a2f17', '#2b1b0c', 1.4, 2);
+        ell(-4, -2, 2.2, 1.6, '#6aa84f'); ell(4, 2, 2.2, 1.6, '#8bc34a'); ell(-1, 5, 1.8, 1.4, '#6aa84f');
+        kSeg(-7, 8, -7, 17, kShade(c, -0.35), 1.3); kSeg(0, 8, 0, 17, kShade(c, -0.35), 1.3); kSeg(7, 8, 7, 17, kShade(c, -0.35), 1.3);
+        break;
+      }
+      case 'grind': {
+        kBox(-14, -4, 5, 21, WOOD_D, HD, 1.5, 1); kBox(9, -4, 5, 21, WOOD_D, HD, 1.5, 1);
+        kBox(-15, 14, 30, 4, '#a8742f', HD, 1.4, 1);
+        ell(0, -2, 7.5, 13, c, '#4a5059', 2); ell(0, -2, 3.2, 6.5, '#8b929c', '#4a5059', 1.2);
+        break;
+      }
+      case 'ingot': {
+        poly([[-17, 5], [-9, -6], [13, -6], [19, 5]], kShade(c, 0.25), dk, 1.8);
+        poly([[-17, 5], [19, 5], [19, 14], [-17, 14]], kShade(c, -0.15), dk, 1.8);
+        kSeg(-9, -2, 10, -2, '#ffffff', 1.6);
+        break;
+      }
+      case 'cooked': {
+        ctx.beginPath(); ctx.moveTo(-15, -2); ctx.bezierCurveTo(-17, -15, 3, -17, 11, -10);
+        ctx.bezierCurveTo(19, -4, 17, 9, 6, 12); ctx.bezierCurveTo(-6, 16, -15, 9, -15, -2); ctx.closePath();
+        ctx.fillStyle = c; ctx.fill(); ctx.strokeStyle = dk; ctx.lineWidth = 2; ctx.stroke();
+        ell(-2, -4, 8, 5, kShade(c, 0.25), null, 0, -0.3);
+        kSeg(-7, -4, 2, 4, dk, 2); kSeg(-1, -7, 8, 1, dk, 2);
+        if (it.bone) { kSeg(10, 7, 17, 13, '#f3ead7', 3.6); ell(18, 14, 2.8, 2.8, '#f3ead7', '#8f8670', 1.2); }
+        break;
+      }
+      case 'lump': {
+        const r = [[-14, 8], [-16, -1], [-9, -10], [4, -12], [14, -5], [15, 8]];
+        poly(r, c, dk, 2);
+        poly([[-16, -1], [-9, -10], [4, -12], [14, -5], [2, -3]], kShade(c, 0.3));
+        poly(r, null, dk, 2);
+        break;
+      }
+      case 'oldtool': ctx.rotate(0.6); drawToolShape(it.shape, 34); break;
+      default: kCube(0, -10, 15, 21, c, 'plain');
+    }
+  }
+  function drawItemIcon(key, cx, cy, size) {
+    ctx.save(); ctx.translate(cx, cy);
+    const u = size / 40; ctx.scale(u, u);
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    const rock = [[-16, 9], [-18, -1], [-10, -11], [4, -13], [15, -6], [17, 9]];
+    const rockTop = [[-18, -1], [-10, -11], [4, -13], [15, -6], [2, -4]];
+    const rockSide = [[2, -4], [15, -6], [17, 9], [0, 9]];
+    if (key === 'wood') {                                    // бревно
+      ctx.rotate(-0.35);
+      ctx.beginPath(); ctx.roundRect(-18, -9, 28, 18, 5);
+      ctx.fillStyle = '#8a5a2b'; ctx.fill(); ctx.strokeStyle = '#4f3216'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.strokeStyle = '#64401d'; ctx.lineWidth = 1.6; ctx.beginPath();
+      ctx.moveTo(-14, -4); ctx.lineTo(3, -4); ctx.moveTo(-15, 2); ctx.lineTo(1, 2); ctx.moveTo(-12, 6); ctx.lineTo(4, 6);
+      ctx.stroke();
+      ell(10, 0, 6.5, 9, '#e0b274', '#4f3216', 2);
+      ell(10, 0, 4, 6, null, '#b07a3c', 1.4);
+      ell(10, 0, 1.5, 2.4, '#b07a3c');
+    } else if (key === 'stone') {                            // камень
+      poly(rock, '#8b929c'); poly(rockTop, '#b3bac4'); poly(rockSide, '#6c737d');
+      poly(rock, null, '#4a5059', 2);
+    } else if (key === 'iron') {                             // железная руда
+      poly(rock, '#8b929c'); poly(rockTop, '#b3bac4'); poly(rockSide, '#6c737d');
+      ell(-8, -3, 3.8, 3.4, '#d98d5f'); ell(3, -8, 3.3, 3, '#e8a574');
+      ell(9, 2, 4, 3.6, '#c9764a'); ell(-3, 3, 3, 2.8, '#d98d5f');
+      ell(-9, -4, 1.2, 1, '#f6cfae'); ell(2, -9, 1.1, 1, '#f6cfae');
+      poly(rock, null, '#4a5059', 2);
+    } else if (key === 'coal') {                             // уголь
+      poly(rock, '#2f3138'); poly(rockTop, '#4a4d57'); poly(rockSide, '#1f2025');
+      poly([[-9, -5], [-4, -9], [-2, -4]], '#8b90a0'); poly([[4, -7], [9, -4], [5, 0]], '#737888');
+      poly([[-6, 3], [-2, 1], [-1, 5]], '#5c606c');
+      poly(rock, null, '#101114', 2);
+    } else if (key === 'beef') {                             // стейк
+      ctx.beginPath();
+      ctx.moveTo(-15, -2); ctx.bezierCurveTo(-17, -15, 3, -17, 11, -10);
+      ctx.bezierCurveTo(19, -4, 17, 9, 6, 12); ctx.bezierCurveTo(-6, 16, -15, 9, -15, -2); ctx.closePath();
+      ctx.fillStyle = '#cf4648'; ctx.fill(); ctx.strokeStyle = '#7f2327'; ctx.lineWidth = 2; ctx.stroke();
+      ell(-2, -4, 8, 5, '#e46e6b', null, 0, -0.3);
+      ctx.strokeStyle = '#f8dcd6'; ctx.lineWidth = 2.2; ctx.beginPath();
+      ctx.moveTo(-9, -3); ctx.quadraticCurveTo(0, -11, 8, -4);
+      ctx.moveTo(-7, 4); ctx.quadraticCurveTo(2, 0, 10, 6); ctx.stroke();
+    } else if (key === 'mutton') {                           // баранья отбивная с косточкой
+      ctx.beginPath();
+      ctx.moveTo(-6, -11); ctx.bezierCurveTo(8, -16, 19, -7, 17, 3);
+      ctx.bezierCurveTo(15, 12, 2, 14, -6, 10); ctx.closePath();
+      ctx.fillStyle = '#d9736c'; ctx.fill(); ctx.strokeStyle = '#8f3f3a'; ctx.lineWidth = 2; ctx.stroke();
+      ell(7, -3, 6.5, 5, '#ea948d');                       // мякоть
+      ctx.strokeStyle = '#f6dcd6'; ctx.lineWidth = 2.2; ctx.beginPath();
+      ctx.moveTo(-2, -10); ctx.bezierCurveTo(9, -13, 16, -6, 15, 2); ctx.stroke();
+      ctx.lineCap = 'round';                               // косточка слева
+      ctx.strokeStyle = '#8f8670'; ctx.lineWidth = 7.4; ctx.beginPath();
+      ctx.moveTo(-5, -12); ctx.bezierCurveTo(-15, -5, -15, 6, -5, 12); ctx.stroke();
+      ctx.strokeStyle = '#f3ead7'; ctx.lineWidth = 4.8; ctx.beginPath();
+      ctx.moveTo(-5, -12); ctx.bezierCurveTo(-15, -5, -15, 6, -5, 12); ctx.stroke();
+      ell(-5, -12, 3.3, 3.3, '#f3ead7', '#8f8670', 1.4); ell(-5, 12, 3.3, 3.3, '#f3ead7', '#8f8670', 1.4);
+    } else if (key === 'chicken') {                          // куриная ножка
+      boneIcon(-1, 4, -11, 13);
+      ctx.save(); ctx.rotate(-0.5);
+      ell(6, -2, 12.5, 10.5, '#efb487', '#a8683a', 2);
+      ell(3, -6, 6, 3.4, 'rgba(255,255,255,0.45)');
+      ctx.strokeStyle = '#d58f5c'; ctx.lineWidth = 1.6; ctx.beginPath();
+      ctx.moveTo(1, 1); ctx.quadraticCurveTo(7, 4, 13, 1); ctx.stroke();
+      ctx.restore();
+    } else if (key === 'wool') {                             // клубок шерсти
+      const sh = '#d3d3c8', lt = '#f7f7f3';
+      ell(-7, 4, 9, 8, sh); ell(8, 4, 9, 8, sh); ell(0, -5, 11, 9.5, sh); ell(0, 7, 10, 7.5, sh);
+      ell(-7, 2, 8.5, 7.5, lt); ell(8, 2, 8.5, 7.5, lt); ell(0, -7, 10.5, 9, '#fdfdfa'); ell(0, 4, 10, 8, '#f3f3ee');
+      ctx.strokeStyle = '#c4c4b8'; ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.arc(-6, 3, 4, 0.5, 3.9); ctx.stroke();
+      ctx.beginPath(); ctx.arc(7, 4, 4, 3, 6.2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(0, -6, 4, 0.2, 3.6); ctx.stroke();
+    } else if (key === 'feather') {                          // перо
+      ctx.beginPath();
+      ctx.moveTo(-11, 12); ctx.quadraticCurveTo(-15, -7, 12, -13); ctx.quadraticCurveTo(16, 8, -11, 12); ctx.closePath();
+      ctx.fillStyle = '#eef2f7'; ctx.fill(); ctx.strokeStyle = '#8fa2b8'; ctx.lineWidth = 1.8; ctx.stroke();
+      ctx.strokeStyle = '#c3cfdd'; ctx.lineWidth = 1.2; ctx.beginPath();
+      for (let t = 0.25; t <= 0.85; t += 0.15) {
+        const px = -11 + 21 * t, py = 11 - 22 * t;
+        ctx.moveTo(px, py); ctx.lineTo(px + 5, py + 4.5);
+        ctx.moveTo(px, py); ctx.lineTo(px - 5, py - 4.5);
+      }
+      ctx.stroke();
+      ctx.strokeStyle = '#8fa2b8'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(-15, 16); ctx.lineTo(13, -12); ctx.stroke();
+    } else if (key === 'plank') {                            // доски
+      ctx.rotate(-0.25);
+      const board = (y, c) => {
+        ctx.beginPath(); ctx.roundRect(-17, y, 34, 12, 2.5);
+        ctx.fillStyle = c; ctx.fill(); ctx.strokeStyle = '#6b4a1f'; ctx.lineWidth = 1.8; ctx.stroke();
+        ctx.strokeStyle = 'rgba(107,74,31,0.55)'; ctx.lineWidth = 1.2; ctx.beginPath();
+        ctx.moveTo(-12, y + 4); ctx.lineTo(4, y + 4); ctx.moveTo(-6, y + 8); ctx.lineTo(12, y + 8);
+        ctx.stroke();
+      };
+      board(-14, '#d3a45e'); board(1, '#c08e47');
+    } else if (key === 'stick') {                            // палки
+      ctx.rotate(-0.8);
+      for (const o of [-5, 5]) {
+        ctx.strokeStyle = '#4f3216'; ctx.lineWidth = 6.4; ctx.beginPath(); ctx.moveTo(-17, o); ctx.lineTo(17, o); ctx.stroke();
+        ctx.strokeStyle = '#a2713a'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(-17, o); ctx.lineTo(17, o); ctx.stroke();
+        ctx.strokeStyle = '#c28d52'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(-14, o - 1); ctx.lineTo(12, o - 1); ctx.stroke();
+      }
+    } else if (key === 'torch') {                            // факел
+      ctx.translate(0, 2); ctx.rotate(0.2);
+      ctx.beginPath(); ctx.roundRect(-3.5, -4, 7, 22, 2);
+      ctx.fillStyle = '#9b6a35'; ctx.fill(); ctx.strokeStyle = '#4f3216'; ctx.lineWidth = 1.6; ctx.stroke();
+      ctx.beginPath(); ctx.roundRect(-4, -9, 8, 7, 2);
+      ctx.fillStyle = '#2f3138'; ctx.fill(); ctx.strokeStyle = '#101114'; ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, -23); ctx.bezierCurveTo(8, -16, 7, -9, 0, -8); ctx.bezierCurveTo(-7, -9, -8, -16, 0, -23);
+      ctx.closePath(); ctx.fillStyle = '#f08a24'; ctx.fill();
+      ctx.beginPath(); ctx.moveTo(0, -18); ctx.bezierCurveTo(4, -14, 3.5, -10, 0, -9.5); ctx.bezierCurveTo(-3.5, -10, -4, -14, 0, -18);
+      ctx.closePath(); ctx.fillStyle = '#ffe27a'; ctx.fill();
+    } else if (ITEMS[key] && ITEMS[key].ic) {                // все новые предметы
+      drawKind(ITEMS[key]);
+    }
+    ctx.restore();
+  }
+
+  // ---------- Рюкзак (сетка в 2 столбца) ----------
+  const BAG = { cols: 8, cs: 36, g: 3, x0: 15.5, y0: 56 };           // сетка 8 x 4 = 32 ячейки
+  BAG.qy = BAG.y0 + 4 * (BAG.cs + BAG.g) + 22;                        // строка быстрых ячеек под сеткой
+  const getS = i => i >= 100 ? chestRef.box[i - 100] : slots[i];       // 0-36 рюкзак и быстрые, 100+ сундук
+  const setS = (i, v) => { if (i >= 100) chestRef.box[i - 100] = v; else slots[i] = v; };
+  const bagOff = () => chestRef ? 3 * (BAG.cs + BAG.g) + 22 : 0;       // с сундуком рюкзак сдвигается вниз
+  function bagH() { return BAG.qy + BAG.cs + 40 + bagOff(); }
+  function bagIds() {
+    const a = [];
+    for (let i = 0; i < slots.length; i++) a.push(i);
+    if (chestRef) for (let i = 0; i < (chestRef.item === 'chest' ? CHEST_N : 3); i++) a.push(100 + i);
+    return a;
+  }
+  function bagSlotRect(i) {
+    const cs = BAG.cs, g = BAG.g;
+    if (i >= 100) {
+      const j = i - 100;
+      if (chestRef.item !== 'chest') {                                // печь: сырьё, топливо, результат
+        const pos = [[2, 0], [2, 2], [5, 1]][j];
+        return { x: BAG.x0 + pos[0] * (cs + g), y: BAG.y0 + pos[1] * (cs + g), w: cs, h: cs };
+      }
+      return { x: BAG.x0 + (j % 8) * (cs + g), y: BAG.y0 + Math.floor(j / 8) * (cs + g), w: cs, h: cs };
+    }
+    const off = bagOff();
+    if (i >= SLOT_COUNT) {                                            // быстрые: 3 слева (2-4) и 2 справа (5-6)
+      const j = i - SLOT_COUNT, col = j < 3 ? j : j + 3;
+      return { x: BAG.x0 + col * (cs + g), y: BAG.qy + off, w: cs, h: cs };
+    }
+    return { x: BAG.x0 + (i % BAG.cols) * (cs + g), y: BAG.y0 + off + Math.floor(i / BAG.cols) * (cs + g), w: cs, h: cs };
+  }
+  // можно ли положить предмет в эту ячейку (в печь кладётся только подходящее, из ячейки результата только забирают)
+  function canPut(i, id) {
+    if (i < 100 || chestRef.item === 'chest') return true;
+    const j = i - 100;
+    return j === 0 ? smeltOk(chestRef, id) : j === 1 ? !!FUEL[id] : false;
+  }
+  // нажал на предмет, потом на ячейку: переносит, объединяет стопки или меняет местами
+  function bagTap(i) {
+    sfx('click');
+    if (bagSel < 0) { if (getS(i)) bagSel = i; return; }
+    if (bagSel === i) { bagSel = -1; return; }
+    const a = getS(bagSel), b = getS(i);
+    if (!canPut(i, a.item)) { bagSel = -1; return; }
+    if (!b) { setS(i, a); setS(bagSel, null); }
+    else if (b.item === a.item && b.n < STACK_MAX) {
+      const m = Math.min(STACK_MAX - b.n, a.n); b.n += m; a.n -= m;
+      if (a.n <= 0) setS(bagSel, null);
+    } else {
+      if (!canPut(bagSel, b.item)) { bagSel = -1; return; }
+      setS(i, a); setS(bagSel, b);
+    }
+    bagSel = -1;
+  }
+  function bagSlotAt(lx, ly) {
+    for (const i of bagIds()) {
+      const r = bagSlotRect(i);
+      if (lx >= r.x && lx <= r.x + r.w && ly >= r.y && ly <= r.y + r.h) return i;
+    }
+    return -1;
+  }
+  function drawBag() {
+    const b = panelBox(bagH());
+    ctx.fillStyle = 'rgba(0,0,0,0.5)';
+    ctx.fillRect(0, 0, W, H);
+    ctx.save(); ctx.translate(b.x, b.y); ctx.scale(b.k, b.k);
+    rr(0, 0, PW, b.ph, 16, 'rgba(30,30,34,0.97)', 'rgba(255,255,255,0.35)', 2);
+    if (chestRef) drawItemIcon(chestRef.item, 34, 26, 30); else drawBackpack(34, 26, 28);
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 20px sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillText(chestRef ? ITEMS[chestRef.item].name : 'Рюкзак', 62, 26);
+    const c = CLOSE_R;
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(c.x + 10, c.y + 10); ctx.lineTo(c.x + c.w - 10, c.y + c.h - 10);
+    ctx.moveTo(c.x + c.w - 10, c.y + 10); ctx.lineTo(c.x + 10, c.y + c.h - 10);
+    ctx.stroke();
+    ctx.font = '11px sans-serif'; ctx.fillStyle = 'rgba(255,255,255,0.55)'; ctx.textBaseline = 'middle';
+    const qoff = bagOff();
+    ctx.textAlign = 'left'; ctx.fillText('Внизу (клавиши 2-4)', BAG.x0, BAG.qy + qoff - 11);
+    ctx.textAlign = 'right'; ctx.fillText('Справа (5-6)', BAG.x0 + 8 * (BAG.cs + BAG.g) - BAG.g, BAG.qy + qoff - 11);
+    if (chestRef) { ctx.textAlign = 'left'; ctx.fillText('Рюкзак', BAG.x0, BAG.y0 + 3 * (BAG.cs + BAG.g) + 10); }
+    for (const i of bagIds()) {
+      const r = bagSlotRect(i), s = getS(i), sel = i === bagSel && s;
+      const edge = i >= 100 ? 'rgba(168,116,47,0.85)' : i >= SLOT_COUNT ? 'rgba(240,146,46,0.6)' : 'rgba(255,255,255,0.14)';
+      rr(r.x, r.y, r.w, r.h, 6, sel ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.07)', sel ? '#fff' : edge, sel ? 2 : 1);
+      if (!s) continue;
+      drawItemIcon(s.item, r.x + r.w / 2, r.y + r.h / 2 - 1, 28);
+      if (s.n > 1) {                                    // число предметов в стопке
+        ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic';
+        ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.85)'; ctx.lineJoin = 'round';
+        ctx.strokeText(s.n, r.x + r.w - 3, r.y + r.h - 3);
+        ctx.fillStyle = '#fff'; ctx.fillText(s.n, r.x + r.w - 3, r.y + r.h - 3);
+        ctx.textBaseline = 'middle';
+      }
+    }
+    if (chestRef && chestRef.item !== 'chest') {              // печь: пламя, полоса прогресса, подписи
+      const f = chestRef, cs = BAG.cs, g = BAG.g, bx = c => BAG.x0 + c * (cs + g), by = r => BAG.y0 + r * (cs + g);
+      const lit = f.burn > 0;
+      ctx.save(); ctx.translate(bx(2) + cs / 2, by(1) + cs / 2);
+      ctx.beginPath(); ctx.moveTo(0, -12); ctx.bezierCurveTo(9, -4, 8, 7, 0, 11); ctx.bezierCurveTo(-8, 7, -9, -4, 0, -12); ctx.closePath();
+      ctx.fillStyle = lit ? '#f08a24' : 'rgba(255,255,255,0.12)'; ctx.fill();
+      if (lit) { ctx.fillStyle = '#ffe27a'; ctx.beginPath(); ctx.ellipse(0, 4, 4, 2 + 5 * Math.max(0.15, f.burn / f.burnMax), 0, 0, Math.PI * 2); ctx.fill(); }
+      ctx.restore();
+      const ax = bx(3) + 4, aw = 2 * (cs + g) - 8, ay = by(1) + cs / 2 - 4, pr = Math.min(1, f.prog / SMELT_T);
+      rr(ax, ay, aw, 8, 4, 'rgba(255,255,255,0.1)');
+      if (pr > 0) rr(ax, ay, Math.max(8, aw * pr), 8, 4, '#f0922e');
+      ctx.font = '11px sans-serif'; ctx.fillStyle = 'rgba(255,255,255,0.55)'; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+      ctx.fillText('Сырьё', bx(3) + 2, by(0) + cs / 2); ctx.fillText('Топливо', bx(3) + 2, by(2) + cs / 2);
+      ctx.fillText('Готово', bx(6) + 4, by(1) + cs / 2);
+    }
+    // нижняя строка: название выбранного предмета и заполненность
+    const fy = bagH() - 17, used = slots.slice(0, SLOT_COUNT).filter(Boolean).length;
+    ctx.font = '14px sans-serif'; ctx.textBaseline = 'middle';
+    const cur = bagSel >= 0 ? getS(bagSel) : null;
+    ctx.textAlign = 'left'; ctx.fillStyle = cur ? '#fff' : 'rgba(255,255,255,0.45)';
+    ctx.fillText(cur ? ITEMS[cur.item].name + ' × ' + cur.n + ': выбери ячейку' : 'Нажми предмет, потом ячейку', 16, fy, 220);
+    ctx.textAlign = 'right'; ctx.fillStyle = used >= SLOT_COUNT ? '#ff6b5e' : 'rgba(255,255,255,0.6)';
+    ctx.fillText('Ячеек: ' + used + '/' + SLOT_COUNT, PW - 16, fy);
+    ctx.restore();
+  }
+
+  // ---------- Животные ----------
+  const MOBS = {
+    cow:     { hp: 4, speed: 0.55, drops: [['beef', 2]] },
+    sheep:   { hp: 3, speed: 0.7,  drops: [['mutton', 1], ['wool', 2]] },
+    chicken: { hp: 2, speed: 1.0,  drops: [['chicken', 1], ['feather', 2]] },
+  };
+  const MOB_TYPES = ['cow', 'sheep', 'chicken'];
+  const MOB_REACH = 0.95;       // как близко надо подойти ножом
+  const CH = 8;                 // размер участка мира (в клетках)
+  const chunks = new Map();
+
+  // Животные создаются участками по ходу движения. Убитые не возвращаются.
+  function getChunk(cx, cy) {
+    const key = cx + ',' + cy;
+    let c = chunks.get(key);
+    if (c) return c;
+    c = { mobs: [] };
+    chunks.set(key, c);
+    const r = hash(cx, cy, SEED + 20);
+    let n = r < 0.4 ? 0 : r < 0.75 ? 1 : r < 0.93 ? 2 : 3;
+    const start = cx >= -1 && cx <= 0 && cy >= -1 && cy <= 0;       // у старта всегда есть животные
+    if (start) n = Math.max(n, 2);
+    for (let i = 0; i < n; i++) {
+      const type = start ? MOB_TYPES[(i + (cx + 1) * 2 + (cy + 1)) % 3]
+                         : MOB_TYPES[Math.floor(hash(cx * 31 + i, cy * 17 + i, SEED + 21) * 3)];
+      for (let a = 0; a < 8; a++) {
+        const px = cx * CH + hash(cx * 7 + i, cy * 13 + a, SEED + 22) * CH;
+        const py = cy * CH + hash(cx * 11 + a, cy * 5 + i, SEED + 23) * CH;
+        const t = tile(Math.floor(px), Math.floor(py));
+        if (t.water || t.obj || t.shore || blocked(px, py, 0.22)) continue;
+        if (Math.hypot(px - 0.5, py - 0.5) < 1.5) continue;
+        c.mobs.push({
+          type, x: px, y: py, vx: 0, vy: 0, face: hash(cx + i, cy + a, SEED + 24) < 0.5 ? -1 : 1,
+          hp: MOBS[type].hp, t: Math.random() * 2, moving: false, flee: 0, hurt: 0, walk: 0, home: c,
+        });
+        break;
+      }
+    }
+    return c;
+  }
+
+  function stepMob(m, dt) {
+    const spec = MOBS[m.type];
+    if (m.hurt > 0) m.hurt = Math.max(0, m.hurt - dt);
+    let moving = false;
+    if (m.flee > 0) { m.flee -= dt; moving = true; }
+    else {
+      m.t -= dt;
+      if (m.t <= 0) {
+        if (m.moving) { m.moving = false; m.t = 1 + Math.random() * 3; }
+        else {
+          const a = Math.random() * Math.PI * 2;
+          m.vx = Math.cos(a) * spec.speed; m.vy = Math.sin(a) * spec.speed * 0.8;
+          m.moving = true; m.t = 0.8 + Math.random() * 1.8;
+        }
+      }
+      moving = m.moving;
+    }
+    if (!moving) return;
+    let ok = false;
+    const nx = m.x + m.vx * dt, ny = m.y + m.vy * dt;
+    if (!blocked(nx, m.y, 0.22)) { m.x = nx; ok = true; }
+    if (!blocked(m.x, ny, 0.22)) { m.y = ny; ok = true; }
+    if (!ok) { m.moving = false; m.flee = 0; m.t = 0.4 + Math.random(); }
+    if (Math.abs(m.vx) > 0.05) m.face = m.vx > 0 ? 1 : -1;
+    m.walk += dt * (6 + Math.hypot(m.vx, m.vy) * 6);
+  }
+  function updateMobs(dt) {
+    const cx = Math.floor(hero.x / CH), cy = Math.floor(hero.y / CH);
+    for (let a = -3; a <= 3; a++) for (let b = -3; b <= 3; b++)
+      for (const m of getChunk(cx + a, cy + b).mobs) stepMob(m, dt);
+  }
+  function findMob() {
+    let best = null, bd = MOB_REACH;
+    const cx = Math.floor(hero.x / CH), cy = Math.floor(hero.y / CH);
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++)
+      for (const m of getChunk(cx + a, cy + b).mobs) {
+        const d = Math.hypot(m.x - hero.x, m.y - hero.y);
+        if (d <= bd) { bd = d; best = { mob: m }; }
+      }
+    return best;
+  }
+  function hitMob(m, dmg = 1) {
+    const spec = MOBS[m.type];
+    if (m.hp <= dmg && !fitsAll(spec.drops)) { noSpace(); return; }   // не бьём последний раз, если некуда класть добычу
+    m.hp -= dmg; m.hurt = 0.3;
+    const dx = m.x - hero.x, dy = m.y - hero.y, L = Math.hypot(dx, dy) || 1;
+    m.flee = 1.4; m.vx = dx / L * spec.speed * 2.6; m.vy = dy / L * spec.speed * 2.6;
+    m.face = m.vx >= 0 ? 1 : -1;
+    if (m.hp <= 0) {
+      const i = m.home.mobs.indexOf(m);
+      if (i >= 0) m.home.mobs.splice(i, 1);
+      burst(m.x - 0.5, m.y - 0.6, 'mob', 14);
+      spec.drops.forEach(([item, n], k) => {
+        addItem(item, n);
+        floaters.push({ text: '+' + n + ' ' + ITEMS[item].name, item, x: m.x, y: m.y - 0.3 - k * 0.75, t: 0 });
+      });
+      sfx('mob', true); sfx('pickup'); vibrate(true);
+      target = null;
+    } else {
+      burst(m.x - 0.5, m.y - 0.6, 'mob', 5);
+      sfx('mob', false); vibrate(false);
+    }
+  }
+
+  function drawCow(sw, bob) {
+    rb(-12 + sw, -11, 4, 11, '#cfcfcf', 1); rb(8 - sw, -11, 4, 11, '#cfcfcf', 1);
+    rb(-12 + sw, -2.5, 4, 2.5, '#333', 0.8); rb(8 - sw, -2.5, 4, 2.5, '#333', 0.8);
+    rb(-18, -27 - bob, 33, 18, '#f6f6f6', 6);                                    // тело
+    rb(-13, -26 - bob, 11, 9, '#2b2b2b', 4); rb(4, -21 - bob, 9, 8, '#2b2b2b', 3); // пятна
+    rb(-3, -11 - bob, 7, 4, '#f4a3a3', 2);                                       // вымя
+    rb(-8 - sw, -11, 4, 11, '#f6f6f6', 1); rb(11 + sw, -11, 4, 11, '#f6f6f6', 1);
+    rb(-8 - sw, -2.5, 4, 2.5, '#333', 0.8); rb(11 + sw, -2.5, 4, 2.5, '#333', 0.8);
+    rb(-20, -26 - bob, 3, 12, '#2b2b2b', 1.2);                                   // хвост
+    rb(12, -34 - bob, 14, 14, '#f6f6f6', 4);                                     // голова
+    rb(12, -34 - bob, 6, 5, '#2b2b2b', 3);
+    rb(19, -26 - bob, 8, 7, '#f4a3a3', 3);                                       // морда
+    dot(22, -22.5 - bob, 0.9, '#a35a5a'); dot(25, -22.5 - bob, 0.9, '#a35a5a');
+    dot(20, -30 - bob, 1.5, '#222');                                             // глаз
+    rb(15, -37 - bob, 3, 5, '#efe3b8', 1.2);                                     // рог
+    rb(11, -31 - bob, 4, 3, '#2b2b2b', 1.5);                                     // ухо
+  }
+  function drawSheep(sw, bob) {
+    rb(-10 + sw, -10, 3, 10, '#3d3d3d', 1); rb(7 - sw, -10, 3, 10, '#3d3d3d', 1);
+    dot(-9, -17 - bob, 9, '#dcdcd4'); dot(9, -17 - bob, 9, '#dcdcd4'); dot(0, -13 - bob, 9, '#dcdcd4');
+    dot(-8, -21 - bob, 9, '#f7f7f3'); dot(8, -21 - bob, 9, '#f7f7f3');
+    dot(0, -24 - bob, 10, '#fafaf6'); dot(0, -17 - bob, 10, '#f4f4ef');
+    rb(-6 - sw, -10, 3, 10, '#4a4a4a', 1); rb(11 + sw, -10, 3, 10, '#4a4a4a', 1);
+    rb(14, -27 - bob, 10, 12, '#4a4a4a', 4);                                     // голова
+    dot(17, -29 - bob, 4, '#fafaf6');                                            // чёлка
+    rb(12, -25 - bob, 4, 3, '#3a3a3a', 1.5);                                     // ухо
+    dot(21.5, -22 - bob, 1.3, '#fff'); dot(21.8, -22 - bob, 0.6, '#111');
+    rb(21, -17.5 - bob, 3, 2, '#2a2a2a', 1);
+  }
+  function drawChicken(sw, bob) {
+    ctx.strokeStyle = '#f0a020'; ctx.lineWidth = 1.7 * S; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-2 * S, -5 * S); ctx.lineTo((-2 + sw * 0.5) * S, 0); ctx.lineTo((0 + sw * 0.5) * S, 0);
+    ctx.moveTo(2 * S, -5 * S); ctx.lineTo((2 - sw * 0.5) * S, 0); ctx.lineTo((4 - sw * 0.5) * S, 0);
+    ctx.stroke();
+    ctx.fillStyle = '#e6e6e6';                                                   // хвост
+    ctx.beginPath(); ctx.moveTo(-6 * S, (-12 - bob) * S); ctx.lineTo(-13 * S, (-19 - bob) * S);
+    ctx.lineTo(-11 * S, (-9 - bob) * S); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#fbfbfb';                                                   // тело
+    ctx.beginPath(); ctx.ellipse(0, (-10 - bob) * S, 8.5 * S, 6.5 * S, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#e4e4e4';                                                   // крыло
+    ctx.beginPath(); ctx.ellipse(-1.5 * S, (-10 - bob) * S, 5 * S, 3.4 * S, -0.2, 0, Math.PI * 2); ctx.fill();
+    dot(6.5, -17 - bob, 4.6, '#fbfbfb');                                         // голова
+    dot(5.5, -21.5 - bob, 1.8, '#d93a2e'); dot(7.8, -22 - bob, 1.8, '#d93a2e');  // гребень
+    ctx.fillStyle = '#f0a020';                                                   // клюв
+    ctx.beginPath(); ctx.moveTo(10.5 * S, (-18.2 - bob) * S); ctx.lineTo(14.5 * S, (-16.6 - bob) * S);
+    ctx.lineTo(10.5 * S, (-15.4 - bob) * S); ctx.closePath(); ctx.fill();
+    dot(10, -14.3 - bob, 1.3, '#d93a2e');
+    dot(8.3, -18.3 - bob, 0.95, '#222');
+  }
+  function drawMob(m, sx, sy, time) {
+    const moving = m.flee > 0 || m.moving;
+    const sw = moving ? Math.sin(m.walk) * 2.4 : 0;
+    const bob = moving ? Math.abs(Math.cos(m.walk)) * 1.2 : 0;
+    const big = m.type === 'chicken' ? [11, 4.5] : m.type === 'sheep' ? [20, 6.5] : [24, 7];
+    shadow(sx, sy, big[0], big[1]);
+    if (target && target.mob === m) {
+      ctx.strokeStyle = 'rgba(255,255,255,' + (0.55 + 0.3 * Math.sin(time * 6)) + ')';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.ellipse(sx, sy, (big[0] + 8) * S, (big[1] + 3) * S, 0, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.save();
+    ctx.translate(sx + (m.hurt > 0 ? Math.sin(time * 60) * 2 * S * (m.hurt / 0.3) : 0), sy);
+    ctx.scale(m.face, 1);
+    if (m.type === 'cow') drawCow(sw, bob);
+    else if (m.type === 'sheep') drawSheep(sw, bob);
+    else drawChicken(sw, bob);
+    if (m.hurt > 0) {                                                            // красная вспышка при ударе
+      ctx.fillStyle = 'rgba(255,70,70,' + (0.45 * m.hurt / 0.3) + ')';
+      ctx.beginPath();
+      ctx.ellipse(0, (m.type === 'chicken' ? -11 : -17) * S, big[0] * 0.85 * S, (m.type === 'chicken' ? 9 : 14) * S, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  // Герой: на суше рисуется целиком, в воде по пояс, с кругами на воде
+  function drawHero(sx, sy) {
+    if (!hero.swim) { drawHeroBody(sx, sy, false); return; }
+    const t = nowS, bob = Math.sin(t * 4) * 1.3 * S;
+    const wl = sy - 9 * S + bob;                                // линия воды
+    ctx.save();
+    ctx.beginPath(); ctx.rect(sx - 70, sy - 170, 140, wl - (sy - 170));
+    ctx.clip();
+    drawHeroBody(sx, sy + bob * 0.6, true);
+    ctx.restore();
+    ctx.fillStyle = 'rgba(46,127,196,0.55)';                    // вода перед телом
+    ctx.beginPath(); ctx.ellipse(sx, wl + 2 * S, 16 * S, 5.5 * S, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.6)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.ellipse(sx, wl + 2 * S, 16 * S, 5.5 * S, 0, 0, Math.PI * 2); ctx.stroke();
+    for (let i = 0; i < 2; i++) {                               // расходящиеся круги
+      const r = (t * (hero.moving ? 1.6 : 0.8) + i * 0.5) % 1;
+      ctx.strokeStyle = 'rgba(255,255,255,' + (0.5 * (1 - r)) + ')';
+      ctx.beginPath(); ctx.ellipse(sx, wl + 2 * S, (16 + 16 * r) * S, (5.5 + 5.5 * r) * S, 0, 0, Math.PI * 2); ctx.stroke();
+    }
+  }
+
+  // ---------- Смена дня и ночи ----------
+  const DAY_LEN = 240;                 // длина суток в секундах (4 минуты)
+  const clock = { t: 0.15, day: 1 };   // t: 0 = рассвет (5:00), 0.5 = 17:00, 1 = снова рассвет
+  const LIGHT_KEYS = [                 // цвет освещения в течение суток
+    [0.00, [255, 214, 184]],           // рассвет
+    [0.10, [255, 255, 255]],           // день
+    [0.50, [255, 255, 255]],
+    [0.60, [255, 184, 138]],           // закат
+    [0.70, [30, 38, 80]],              // ночь (тёмная даже рядом с героем)
+    [0.90, [30, 38, 80]],
+    [1.00, [255, 214, 184]],
+  ];
+  function lightColor(t) {
+    for (let i = 0; i < LIGHT_KEYS.length - 1; i++) {
+      const a = LIGHT_KEYS[i], b = LIGHT_KEYS[i + 1];
+      if (t >= a[0] && t <= b[0]) {
+        const k = (t - a[0]) / (b[0] - a[0]);
+        return a[1].map((v, j) => Math.round(v + (b[1][j] - v) * k));
+      }
+    }
+    return [255, 255, 255];
+  }
+  const rgb = c => 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')';
+  const lightCv = document.createElement('canvas'), lctx = lightCv.getContext('2d');
+  function drawDaylight() {
+    const c = lightColor(clock.t);
+    if (c[0] > 252 && c[1] > 252 && c[2] > 252) return;          // полный день: затемнения нет
+    // карта света в половинном разрешении: сначала весь мир одним тёмным цветом (герой тоже)...
+    const LS = 0.5, lw = Math.ceil(W * LS), lh = Math.ceil(H * LS);
+    if (lightCv.width !== lw || lightCv.height !== lh) { lightCv.width = lw; lightCv.height = lh; }
+    lctx.setTransform(1, 0, 0, 1, 0, 0);
+    lctx.globalCompositeOperation = 'source-over';
+    lctx.fillStyle = rgb(c); lctx.fillRect(0, 0, lw, lh);
+    // ...потом добавляем свет только там, где есть источник
+    lctx.globalCompositeOperation = 'lighter';
+    const glow = (sx, sy, tiles, seed) => {
+      const fl = 1 + Math.sin(nowS * 9 + seed) * 0.025 + Math.sin(nowS * 23 + seed * 2) * 0.015;   // мерцание
+      const rx = tiles * TS * LS * fl;
+      lctx.save(); lctx.translate(sx * LS, sy * LS); lctx.scale(1, TILT);
+      const g = lctx.createRadialGradient(0, 0, rx * 0.05, 0, 0, rx);
+      g.addColorStop(0, 'rgba(255,228,175,1)'); g.addColorStop(0.4, 'rgba(255,178,98,0.75)'); g.addColorStop(1, 'rgba(255,130,50,0)');
+      lctx.fillStyle = g; lctx.fillRect(-rx, -rx, rx * 2, rx * 2);
+      lctx.restore();
+    };
+    if (torchLit()) glow((hero.x - cam.x) * TS + W / 2, (hero.y - cam.y) * TH + H / 2 - 20 * S, HERO_LIGHT_R, 0);
+    for (const p of placed.values()) {
+      const r = LIGHT_R[p.item] || (isOven(p) && p.burn > 0 ? 3.5 : 0);        // горящая печь немного светит
+      if (!r) continue;
+      const sx = (p.tx + 0.5 - cam.x) * TS + W / 2, sy = (p.ty + 0.5 - cam.y) * TH + H / 2 - 12 * S;
+      if (sx < -r * TS || sx > W + r * TS || sy < -r * TS || sy > H + r * TS) continue;
+      glow(sx, sy, r, p.tx * 1.7 + p.ty * 2.3);
+    }
+    ctx.save();
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.drawImage(lightCv, 0, 0, lw, lh, 0, 0, W, H);
+    ctx.restore();
+  }
+
+  // ---------- Основной цикл ----------
+  let last = performance.now();
+  function frame(now) {
+    nowS = now / 1000;
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+
+    // движение
+    let vx = joy.vx, vy = joy.vy;
+    if (keys['a'] || keys['arrowleft']) vx -= 1;
+    if (keys['d'] || keys['arrowright']) vx += 1;
+    if (keys['w'] || keys['arrowup']) vy -= 1;
+    if (keys['s'] || keys['arrowdown']) vy += 1;
+    if (invOpen || scr || dead) { vx = 0; vy = 0; }
+    const len = Math.hypot(vx, vy);
+    if (len > 1) { vx /= len; vy /= len; }
+    if (Math.abs(vx) > 0.15) hero.face = vx > 0 ? 1 : -1;
+    hero.moving = Math.hypot(vx, vy) > 0.12;
+    if (hero.moving) {
+      hero.walk += dt * 12;
+      if (Math.abs(vx) >= Math.abs(vy)) hero.dir = 'side';
+      else hero.dir = vy < 0 ? 'up' : 'down';
+    }
+    const spd = hero.speed * (hero.swim ? SWIM_SPEED : 1);
+    const nx = hero.x + vx * spd * dt;
+    if (!blocked(nx, hero.y)) hero.x = nx;
+    const ny = hero.y + vy * spd * dt;
+    if (!blocked(hero.x, ny)) hero.y = ny;
+    const wasSwim = hero.swim;
+    hero.swim = tile(Math.floor(hero.x), Math.floor(hero.y)).water;
+    if (hero.swim !== wasSwim) {                      // всплеск при входе и выходе из воды
+      burst(hero.x - 0.5, hero.y - 0.6, 'water', 14);
+      sfx('splash'); vibrate(false);
+    }
+
+    // камера плавно следует
+    const k = 1 - Math.pow(0.001, dt);
+    cam.x += (hero.x - cam.x) * k;
+    cam.y += (hero.y - cam.y) * k;
+
+    // добыча
+    hurtT = Math.max(0, hurtT - dt);
+    if (!invOpen && !scr && !dead) {
+      updateStats(dt);
+      updateMobs(dt);
+      clock.t += dt / DAY_LEN;
+      if (clock.t >= 1) { clock.t -= 1; clock.day++; }
+    }
+    cooldown = Math.max(0, cooldown - dt);
+    swingT = Math.max(0, swingT - dt);
+    target = hero.swim ? null : findTarget();
+    for (const p of placed.values()) if (p.box && isOven(p)) stepFurnace(p, dt);      // печи работают, даже когда окно закрыто
+    if (act.held || keys[' '] || keys['e']) tryHit();
+
+    // частицы и всплывающий текст
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.life -= dt;
+      p.x += p.vx * dt; p.y += p.vy * dt;
+      p.vh -= 520 * S * dt; p.h += p.vh * dt;
+      if (p.h < 0) { p.h = 0; p.vh *= -0.3; p.vx *= 0.6; }
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+    for (let i = floaters.length - 1; i >= 0; i--) {
+      floaters[i].t += dt;
+      if (floaters[i].t > 1.2) floaters.splice(i, 1);
+    }
+
+    render(nowS);
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- Рисование построек ----------
+  const BCOL = {
+    w: { front: '#b98445', top: '#dcab62', line: '#8a5a2b', dark: '#6a4220', floor: '#c19058' },
+    s: { front: '#8f959f', top: '#bcc2cb', line: '#6c727b', dark: '#4f555d', floor: '#a3a9b1' },
+  };
+  function paintFace(x, y, w, h, m) {                 // лицевая стенка: доски или кирпич
+    const c = BCOL[m];
+    ctx.fillStyle = c.front; ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = c.line; ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    if (m === 'w') {
+      for (let i = 1; i < 4; i++) { const yy = y + h * i / 4; ctx.moveTo(x, yy); ctx.lineTo(x + w, yy); }
+    } else {
+      for (let i = 1; i < 3; i++) { const yy = y + h * i / 3; ctx.moveTo(x, yy); ctx.lineTo(x + w, yy); }
+      for (let r = 0; r < 3; r++) { const y0 = y + h * r / 3, off = r % 2 ? 0.28 : 0.66; ctx.moveTo(x + w * off, y0); ctx.lineTo(x + w * off, y0 + h / 3); }
+    }
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(0,0,0,0.13)'; ctx.fillRect(x, y + h * 0.9, w, h * 0.1);
+  }
+  function paintWindow(x, y, w, h, m) {
+    const c = BCOL[m], fx = x + w * 0.2, fy = y + h * 0.2, fw = w * 0.6, fh = h * 0.5;
+    ctx.fillStyle = c.dark; ctx.fillRect(fx - 3, fy - 3, fw + 6, fh + 6);
+    const g = ctx.createLinearGradient(0, fy, 0, fy + fh); g.addColorStop(0, '#c4e9ff'); g.addColorStop(1, '#6fb2e0');
+    ctx.fillStyle = g; ctx.fillRect(fx, fy, fw, fh);
+    ctx.strokeStyle = c.dark; ctx.lineWidth = 2; ctx.beginPath();
+    ctx.moveTo(fx + fw / 2, fy); ctx.lineTo(fx + fw / 2, fy + fh); ctx.moveTo(fx, fy + fh / 2); ctx.lineTo(fx + fw, fy + fh / 2); ctx.stroke();
+    ctx.fillStyle = c.top; ctx.fillRect(fx - 5, fy + fh + 3, fw + 10, 4);
+  }
+  function paintDoor(x, y, w, h, m, open) {
+    const c = BCOL[m], dx = x + w * 0.14, dw = w * 0.72, dy = y + h * 0.06, dh = y + h - dy;
+    ctx.fillStyle = c.dark; ctx.fillRect(dx - 3, dy - 3, dw + 6, dh + 3);
+    const leaf = m === 'w' ? '#8f5f2e' : '#737982';
+    if (!open) {
+      ctx.fillStyle = leaf; ctx.fillRect(dx, dy, dw, dh);
+      ctx.strokeStyle = c.dark; ctx.lineWidth = 1.5;
+      ctx.strokeRect(dx + dw * 0.14, dy + dh * 0.1, dw * 0.72, dh * 0.34);
+      ctx.strokeRect(dx + dw * 0.14, dy + dh * 0.54, dw * 0.72, dh * 0.34);
+      ctx.fillStyle = '#f2c14a'; ctx.beginPath(); ctx.arc(dx + dw * 0.82, dy + dh * 0.55, Math.max(2, w * 0.05), 0, 6.3); ctx.fill();
+    } else {
+      const g = ctx.createLinearGradient(0, dy, 0, dy + dh); g.addColorStop(0, '#1d140b'); g.addColorStop(1, '#3b2a18');
+      ctx.fillStyle = g; ctx.fillRect(dx, dy, dw, dh);
+      ctx.fillStyle = leaf; ctx.fillRect(dx, dy, dw * 0.16, dh);
+    }
+  }
+  function paintFloor(x, y, w, h, m) {
+    const c = BCOL[m];
+    ctx.fillStyle = c.floor; ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = m === 'w' ? '#8a5a2b' : '#7d838c'; ctx.lineWidth = 1.2; ctx.beginPath();
+    if (m === 'w') {
+      for (let i = 1; i < 3; i++) { const yy = y + h * i / 3; ctx.moveTo(x, yy); ctx.lineTo(x + w, yy); }
+      ctx.moveTo(x + w * 0.35, y); ctx.lineTo(x + w * 0.35, y + h / 3);
+      ctx.moveTo(x + w * 0.7, y + h / 3); ctx.lineTo(x + w * 0.7, y + h * 2 / 3);
+      ctx.moveTo(x + w * 0.45, y + h * 2 / 3); ctx.lineTo(x + w * 0.45, y + h);
+    } else {
+      ctx.moveTo(x + w / 2, y); ctx.lineTo(x + w / 2, y + h); ctx.moveTo(x, y + h / 2); ctx.lineTo(x + w, y + h / 2);
+    }
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(0,0,0,0.28)'; ctx.lineWidth = 1; ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+  }
+  function tileBox(tx, ty) {
+    const x0 = Math.floor((tx - cam.x) * TS + W / 2), x1 = Math.floor((tx + 1 - cam.x) * TS + W / 2);
+    const y0 = Math.floor((ty - cam.y) * TH + H / 2), y1 = Math.floor((ty + 1 - cam.y) * TH + H / 2);
+    return { x0, y0, x1, y1, w: x1 - x0, th: y1 - y0 };
+  }
+  function drawFloorAt(tx, ty, m, alpha) {
+    const b = tileBox(tx, ty);
+    if (b.x1 < -2 || b.x0 > W + 2 || b.y1 < -2 || b.y0 > H + 2) return;
+    ctx.save(); if (alpha !== undefined) ctx.globalAlpha = alpha;
+    paintFloor(b.x0, b.y0, b.w, b.th, m);
+    ctx.restore();
+  }
+  function drawBuilt(kind, m, open, tx, ty, alpha) {
+    const b = tileBox(tx, ty), c = BCOL[m], hh = Math.round(TS * 0.95), fy = b.y1 - hh, ty0 = b.y0 - hh;
+    ctx.save();
+    if (alpha !== undefined) ctx.globalAlpha = alpha;
+    ctx.fillStyle = 'rgba(0,0,0,0.16)'; ctx.fillRect(b.x0, b.y1, b.w, Math.round(5 * S));       // тень на земле
+    paintFace(b.x0, fy, b.w, hh, m);
+    if (kind === 'win') paintWindow(b.x0, fy, b.w, hh, m);
+    else if (kind === 'door') paintDoor(b.x0, fy, b.w, hh, m, open);
+    ctx.fillStyle = 'rgba(0,0,0,0.16)';                                                    // края стены, если рядом нет соседней
+    if (!wallAt(tx - 1, ty)) ctx.fillRect(b.x0, fy, 2, hh);
+    if (!wallAt(tx + 1, ty)) ctx.fillRect(b.x1 - 2, fy, 2, hh);
+    ctx.fillStyle = c.top; ctx.fillRect(b.x0, ty0, b.w, b.th);                             // верх стены
+    ctx.strokeStyle = c.dark; ctx.lineWidth = 2; ctx.beginPath();
+    ctx.moveTo(b.x0, fy); ctx.lineTo(b.x1, fy);
+    if (!wallAt(tx, ty - 1)) { ctx.moveTo(b.x0, ty0 + 1); ctx.lineTo(b.x1, ty0 + 1); }
+    if (!wallAt(tx - 1, ty)) { ctx.moveTo(b.x0 + 1, ty0); ctx.lineTo(b.x0 + 1, fy); }
+    if (!wallAt(tx + 1, ty)) { ctx.moveTo(b.x1 - 1, ty0); ctx.lineTo(b.x1 - 1, fy); }
+    ctx.stroke();
+    ctx.restore();
+  }
+  function drawPieceIcon(kind, m, cx, cy, size) {     // значок детали для кнопок
+    ctx.save();
+    const w = size * 0.86, h = size * 0.86, x = cx - w / 2, y = cy - h / 2;
+    if (kind === 'floor') { paintFloor(x, y + h * 0.2, w, h * 0.6, m); }
+    else if (kind === 'del') {
+      ctx.strokeStyle = '#ff6a5a'; ctx.lineWidth = size * 0.14; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(cx - size * 0.28, cy - size * 0.28); ctx.lineTo(cx + size * 0.28, cy + size * 0.28);
+      ctx.moveTo(cx + size * 0.28, cy - size * 0.28); ctx.lineTo(cx - size * 0.28, cy + size * 0.28); ctx.stroke();
+    } else {
+      const top = h * 0.22;
+      paintFace(x, y + top, w, h - top, m);
+      if (kind === 'win') paintWindow(x, y + top, w, h - top, m);
+      else if (kind === 'door') paintDoor(x, y + top, w, h - top, m, false);
+      ctx.fillStyle = BCOL[m].top; ctx.fillRect(x, y, w, top);
+      ctx.strokeStyle = BCOL[m].dark; ctx.lineWidth = 1.5; ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+    }
+    ctx.restore();
+  }
+  function drawHouseIcon(cx, cy, size) {
+    ctx.save(); ctx.translate(cx, cy); const k = size / 30; ctx.scale(k, k);
+    ctx.fillStyle = '#ecd7a6'; ctx.fillRect(-9, -1, 18, 13);
+    ctx.fillStyle = '#c4553a'; ctx.beginPath(); ctx.moveTo(-12.5, 0); ctx.lineTo(0, -12.5); ctx.lineTo(12.5, 0); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#8a5a2b'; ctx.fillRect(-2.5, 4, 5, 8);
+    ctx.fillStyle = '#8fcbf0'; ctx.fillRect(4.5, 2.5, 3.5, 3.5); ctx.fillRect(-8, 2.5, 3.5, 3.5);
+    ctx.restore();
+  }
+  function drawHeart(cx, cy, s) {
+    ctx.save(); ctx.translate(cx, cy); ctx.scale(s / 16, s / 16);
+    ctx.fillStyle = '#e8453c'; ctx.beginPath(); ctx.moveTo(0, 7);
+    ctx.bezierCurveTo(-10, 0, -8, -8, -3.5, -7); ctx.bezierCurveTo(-1.5, -6.6, 0, -5, 0, -3.5);
+    ctx.bezierCurveTo(0, -5, 1.5, -6.6, 3.5, -7); ctx.bezierCurveTo(8, -8, 10, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.45)'; ctx.beginPath(); ctx.ellipse(-4, -3.5, 1.7, 2.6, -0.6, 0, 6.3); ctx.fill();
+    ctx.restore();
+  }
+  function drawDrumstick(cx, cy, s) {
+    ctx.save(); ctx.translate(cx, cy); ctx.rotate(-0.6); ctx.scale(s / 16, s / 16);
+    ctx.fillStyle = '#f3efe6'; ctx.fillRect(-1.2, 2, 2.4, 6);
+    ctx.beginPath(); ctx.arc(-1.8, 8.5, 1.7, 0, 6.3); ctx.arc(1.8, 8.5, 1.7, 0, 6.3); ctx.fill();
+    ctx.fillStyle = '#c9772f'; ctx.beginPath(); ctx.ellipse(0, -2.5, 5.8, 6.8, 0, 0, 6.3); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.3)'; ctx.beginPath(); ctx.ellipse(-2, -4.5, 1.8, 2.6, 0, 0, 6.3); ctx.fill();
+    ctx.restore();
+  }
+  function drawBar(x, y, w, h, val, c1, c2, icon, time) {
+    ctx.fillStyle = 'rgba(0,0,0,0.45)'; ctx.beginPath(); ctx.roundRect(x, y, w, h, h / 2); ctx.fill();
+    icon(x + h / 2 + 1, y + h / 2);
+    const bx = x + h + 2, bw = w - h - 8, bh = 12, by = y + (h - bh) / 2;
+    ctx.fillStyle = 'rgba(255,255,255,0.14)'; ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 6); ctx.fill();
+    const fw = bw * Math.max(0, Math.min(1, val / MAXV));
+    if (fw > 1) {
+      const g = ctx.createLinearGradient(0, by, 0, by + bh); g.addColorStop(0, c1); g.addColorStop(1, c2);
+      ctx.fillStyle = g; ctx.beginPath(); ctx.roundRect(bx, by, Math.max(fw, 8), bh, 6); ctx.fill();
+    }
+    if (val < 25) { ctx.strokeStyle = 'rgba(255,90,70,' + (0.55 + 0.45 * Math.sin(time * 8)) + ')'; ctx.lineWidth = 2; ctx.beginPath(); ctx.roundRect(bx, by, bw, bh, 6); ctx.stroke(); }
+    ctx.font = 'bold 10px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.7)'; ctx.lineJoin = 'round';
+    ctx.strokeText(Math.ceil(val), bx + bw / 2, by + bh / 2 + 0.5);
+    ctx.fillStyle = '#fff'; ctx.fillText(Math.ceil(val), bx + bw / 2, by + bh / 2 + 0.5);
+  }
+  function drawStats(time) {
+    const r = UI.stats;
+    drawBar(r.x, r.y, r.w, 20, stats.hp, '#ff6a5c', '#c9302a', (x, y) => drawHeart(x, y, 15), time);
+    drawBar(r.x, r.y + 26, r.w, 20, stats.food, '#ffbe4d', '#d9831f', (x, y) => drawDrumstick(x, y, 15), time);
+  }
+  function drawHurt(time) {
+    let a = hurtT > 0 ? hurtT : 0;
+    if (stats.hp < 25 && !dead) a = Math.max(a, 0.18 + 0.1 * Math.sin(time * 5));
+    if (a <= 0) return;
+    const g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.max(W, H) * 0.75);
+    g.addColorStop(0, 'rgba(200,0,0,0)'); g.addColorStop(1, 'rgba(200,0,0,' + Math.min(0.8, a * 1.2) + ')');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  }
+  function drawDeath() {
+    ctx.fillStyle = 'rgba(50,0,0,0.65)'; ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#fff';
+    ctx.font = 'bold 32px sans-serif'; ctx.fillText('Ты погиб', W / 2, H / 2 - 50);
+    ctx.font = '15px sans-serif'; ctx.fillStyle = 'rgba(255,255,255,0.8)';
+    ctx.fillText('От голода. Нажми на шкалу голода, чтобы поесть', W / 2, H / 2 - 12, W - 24);
+    const r = UI.resp;
+    ctx.fillStyle = '#f0922e'; ctx.beginPath(); ctx.roundRect(r.x, r.y, r.w, r.h, 14); ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 20px sans-serif'; ctx.fillText('Возродиться', r.x + r.w / 2, r.y + r.h / 2 + 1);
+  }
+  function drawHint(msg) {                              // подсказка под шкалами, левее правой колонки кнопок
+    ctx.font = '14px sans-serif'; ctx.textBaseline = 'middle';
+    const maxW = W - 100, words = msg.split(' '), lines = [];
+    let cur = '';
+    for (const w of words) {
+      const t = cur ? cur + ' ' + w : w;
+      if (ctx.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t;
+    }
+    lines.push(cur);
+    const bw = Math.min(maxW, Math.max(...lines.map(l => ctx.measureText(l).width))) + 20, lh = 18, bh = lines.length * lh + 10;
+    const x = 8 + (W - 76 - bw) / 2, y = 118;
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.beginPath(); ctx.roundRect(x, y, bw, bh, 8); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
+    lines.forEach((l, i) => ctx.fillText(l, x + bw / 2, y + 5 + lh * (i + 0.5)));
+  }
+  function drawBuildPanel(time) {
+    const mt = MATS[BUILD.mat];
+    UI.mat.forEach(r => {
+      const on = BUILD.mat === r.k, dim = BUILD.sel === 'del';
+      ctx.fillStyle = on && !dim ? 'rgba(240,146,46,0.92)' : 'rgba(20,20,20,0.55)';
+      ctx.beginPath(); ctx.roundRect(r.x, r.y, r.w, r.h, 14); ctx.fill();
+      ctx.strokeStyle = on ? '#fff' : 'rgba(255,255,255,0.35)'; ctx.lineWidth = on ? 2.5 : 1.5; ctx.stroke();
+      ctx.globalAlpha = dim ? 0.45 : 1;
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(MATS[r.k].name, r.x + r.w / 2, r.y + r.h / 2 + 1);
+      ctx.globalAlpha = 1;
+    });
+    let txt, bad = false;
+    if (BUILD.sel === 'del') txt = 'Снос: тап по клетке рядом, материалы вернутся';
+    else {
+      const need = BCOST[BUILD.sel], have = countItem(mt.item);
+      txt = BNAME[BUILD.sel] + ': ' + ITEMS[mt.item].name + ' ×' + need + ' (есть ' + have + ')'; bad = have < need;
+    }
+    ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+    ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.65)'; ctx.lineJoin = 'round';
+    const ty = UI.mat[0].y - 5;
+    ctx.strokeText(txt, W / 2, ty, W - 20); ctx.fillStyle = bad ? '#ff9a8a' : '#fff'; ctx.fillText(txt, W / 2, ty, W - 20);
+    UI.pal.forEach((r, i) => {
+      const sel = r.k === BUILD.sel;
+      ctx.fillStyle = sel ? 'rgba(20,20,20,0.8)' : 'rgba(20,20,20,0.5)';
+      ctx.beginPath(); ctx.roundRect(r.x, r.y, r.w, r.h, 10); ctx.fill();
+      ctx.strokeStyle = sel ? '#fff' : 'rgba(255,255,255,0.3)'; ctx.lineWidth = sel ? 3 : 1.5; ctx.stroke();
+      drawPieceIcon(r.k, BUILD.mat, r.x + r.w / 2, r.y + r.h / 2 + 1, 34);
+      ctx.fillStyle = 'rgba(255,255,255,0.6)'; ctx.font = '11px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      ctx.fillText(i + 1, r.x + 5, r.y + 4);
+    });
+  }
+
+  function drawPlacedAt(item, open, tx, ty, time, alpha) {
+    const cx = (tx + 0.5 - cam.x) * TS + W / 2, cy = (ty + 0.6 - cam.y) * TH + H / 2;
+    ctx.save();
+    if (alpha !== undefined) ctx.globalAlpha = alpha;
+    if (!FLAT.has(item)) {                              // тень под предметом
+      ctx.fillStyle = 'rgba(0,0,0,0.18)'; ctx.beginPath(); ctx.ellipse(cx, cy - 2 * S, 16 * S, 5.5 * S, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.translate(cx, cy - (FLAT.has(item) ? 0.1 : 0.38) * TS);
+    if (open) ctx.scale(0.3, 1);                        // открытая дверь стоит ребром
+    drawItemIcon(item, 0, 0, TS * (item === 'torch' ? 0.8 : 0.95));
+    ctx.restore();
+  }
+  function drawPlaced(pl, time) {
+    if (target && target.type === 'placed' && target.tx === pl.tx && target.ty === pl.ty) {
+      const cx = (pl.tx + 0.5 - cam.x) * TS + W / 2, cy = (pl.ty + 0.6 - cam.y) * TH + H / 2;
+      ctx.strokeStyle = 'rgba(255,255,255,' + (0.55 + 0.3 * Math.sin(time * 6)) + ')';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath(); ctx.ellipse(cx, cy, 24 * S, 9 * S, 0, 0, Math.PI * 2); ctx.stroke();
+    }
+    if (isB(pl.item)) { const [, kind, m] = pl.item.split('_'); drawBuilt(kind, m, pl.open, pl.tx, pl.ty); return; }
+    drawPlacedAt(pl.item, pl.open, pl.tx, pl.ty, time);
+  }
+
+  function render(time) {
+    ctx.fillStyle = '#3f8f3a';
+    ctx.fillRect(0, 0, W, H);
+
+    const cols = Math.ceil(W / TS) + 2;
+    const rows = Math.ceil(H / TH) + 3;
+    const tx0 = Math.floor(cam.x - W / 2 / TS) - 1;
+    const ty0 = Math.floor(cam.y - H / 2 / TH) - 1;
+    const sxOf = tx => Math.floor((tx - cam.x) * TS + W / 2);
+    const syOf = ty => Math.floor((ty - cam.y) * TH + H / 2);
+
+    // земля
+    for (let j = 0; j < rows; j++) {
+      const ty = ty0 + j, sy = syOf(ty), sh = syOf(ty + 1) - sy;
+      for (let i = 0; i < cols; i++) {
+        const tx = tx0 + i, sx = sxOf(tx), sw = sxOf(tx + 1) - sx;
+        const t = tile(tx, ty);
+        if (t.water) {
+          ctx.fillStyle = '#2e7fc4';
+          ctx.fillRect(sx, sy, sw, sh);
+          const wv = Math.sin(time * 2 + tx * 1.7 + ty * 1.3);
+          ctx.fillStyle = 'rgba(255,255,255,0.18)';
+          ctx.fillRect(sx + sw * 0.2 + wv * 4, sy + sh * 0.35, sw * 0.4, 2);
+          ctx.fillRect(sx + sw * 0.5 - wv * 4, sy + sh * 0.7, sw * 0.3, 2);
+        } else if (t.shore) {
+          ctx.fillStyle = '#cdbb7c';
+          ctx.fillRect(sx, sy, sw, sh);
+        } else {
+          ctx.fillStyle = t.v < 0.5 ? '#3f8f3a' : '#43963e';
+          ctx.fillRect(sx, sy, sw, sh);
+          if (t.v > 0.72) {
+            ctx.strokeStyle = '#2f7a2c'; ctx.lineWidth = 2;
+            const gx = sx + sw * (0.2 + (t.v * 7 % 1) * 0.6), gy = sy + sh * 0.75;
+            ctx.beginPath();
+            ctx.moveTo(gx, gy); ctx.lineTo(gx - 2, gy - 6 * S);
+            ctx.moveTo(gx + 3, gy); ctx.lineTo(gx + 4, gy - 7 * S);
+            ctx.stroke();
+          }
+        }
+      }
+    }
+
+    // полы
+    for (const f of floors.values()) drawFloorAt(f.tx, f.ty, f.m);
+    // режим стройки: сетка вокруг героя и подсветка клетки перед ним
+    if (BUILD.on) {
+      const hx = Math.floor(hero.x), hy = Math.floor(hero.y);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,0.17)'; ctx.lineWidth = 1;
+      for (let gy = hy - 4; gy <= hy + 4; gy++) for (let gx = hx - 4; gx <= hx + 4; gx++) {
+        if (Math.hypot(gx + 0.5 - hero.x, gy + 0.5 - hero.y) > BUILD_R || tile(gx, gy).water) continue;
+        ctx.strokeRect(sxOf(gx) + 0.5, syOf(gy) + 0.5, sxOf(gx + 1) - sxOf(gx) - 1, syOf(gy + 1) - syOf(gy) - 1);
+      }
+      const [fx, fy] = frontTile(), st = buildState(fx, fy);
+      const col = st === 'ok' ? '76,217,100' : st === 'poor' ? '255,179,64' : '255,90,74';
+      if (BUILD.sel !== 'del' && st !== 'bad') {
+        if (BUILD.sel === 'floor') drawFloorAt(fx, fy, BUILD.mat, 0.6);
+        else drawBuilt(BUILD.sel, BUILD.mat, false, fx, fy, 0.6);
+      }
+      const qx = sxOf(fx), qy = syOf(fy), qw = sxOf(fx + 1) - qx, qh = syOf(fy + 1) - qy;
+      ctx.fillStyle = 'rgba(' + col + ',0.22)'; ctx.fillRect(qx, qy, qw, qh);
+      ctx.strokeStyle = 'rgba(' + col + ',' + (0.75 + 0.25 * Math.sin(time * 6)) + ')'; ctx.lineWidth = 2.5; ctx.setLineDash([7, 5]);
+      ctx.strokeRect(qx + 2, qy + 2, qw - 4, qh - 4);
+      ctx.setLineDash([]);
+      const fl = BUILD.flash;
+      if (fl && time - fl.t < 0.3) {
+        ctx.fillStyle = (fl.ok ? 'rgba(255,255,255,' : 'rgba(255,70,60,') + (0.5 * (1 - (time - fl.t) / 0.3)) + ')';
+        ctx.fillRect(sxOf(fl.tx), syOf(fl.ty), sxOf(fl.tx + 1) - sxOf(fl.tx), syOf(fl.ty + 1) - syOf(fl.ty));
+      }
+      ctx.restore();
+    }
+    // куда встанет предмет из руки
+    if (target && target.place) {
+      const sx = sxOf(target.tx), sy = syOf(target.ty), sw = sxOf(target.tx + 1) - sx, sh = syOf(target.ty + 1) - sy;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255,255,255,' + (0.6 + 0.3 * Math.sin(time * 6)) + ')'; ctx.lineWidth = 2; ctx.setLineDash([6, 5]);
+      ctx.strokeRect(sx + 3, sy + 3, sw - 6, sh - 6);
+      ctx.restore();
+      drawPlacedAt(toolInfo().item, false, target.tx, target.ty, time, 0.5);
+    }
+    // предметы и герой (сортировка по глубине)
+    const hsx = Math.round((hero.x - cam.x) * TS + W / 2);
+    const hsy = Math.round((hero.y - cam.y) * TH + H / 2);
+    const ents = [{ y: hero.y, draw: () => drawHero(hsx, hsy) }];
+    const mcx0 = Math.floor(tx0 / CH) - 1, mcx1 = Math.floor((tx0 + cols) / CH) + 1;
+    const mcy0 = Math.floor(ty0 / CH) - 1, mcy1 = Math.floor((ty0 + rows) / CH) + 1;
+    for (let a = mcx0; a <= mcx1; a++) for (let b2 = mcy0; b2 <= mcy1; b2++) for (const m of getChunk(a, b2).mobs) {
+      const msx = (m.x - cam.x) * TS + W / 2, msy = (m.y - cam.y) * TH + H / 2;
+      if (msx < -80 || msx > W + 80 || msy < -80 || msy > H + 100) continue;
+      ents.push({ y: m.y, draw: () => drawMob(m, msx, msy, time) });
+    }
+    ents.sort((p, q) => p.y - q.y);
+    let ei = 0;
+    for (let j = 0; j < rows; j++) {
+      const ty = ty0 + j;
+      while (ei < ents.length && ents[ei].y < ty + 0.6) ents[ei++].draw();
+      for (let i = 0; i < cols; i++) {
+        const tx = tx0 + i;
+        const t = tile(tx, ty), pl = placed.get(tx + ',' + ty);
+        if (!t.obj && !pl) continue;
+        if (pl) { drawPlaced(pl, time); continue; }
+        let cx = (tx + 0.5 + t.ox - cam.x) * TS + W / 2;
+        const cy = (ty + 0.6 + t.oy - cam.y) * TH + H / 2;
+
+        // кольцо под объектом, который можно добыть
+        if (target && target.tx === tx && target.ty === ty) {
+          ctx.strokeStyle = 'rgba(255,255,255,' + (0.55 + 0.3 * Math.sin(time * 6)) + ')';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath(); ctx.ellipse(cx, cy, 24 * S, 9 * S, 0, 0, Math.PI * 2); ctx.stroke();
+        }
+        // тряска при ударе
+        const st = shakes.get(tx + ',' + ty);
+        if (st !== undefined) {
+          const age = time - st;
+          if (age < 0.22) cx += Math.sin(age * 70) * 3 * S * (1 - age / 0.22);
+        }
+
+        if (t.obj === 'tree') drawTree(cx, cy, t.v);
+        else if (t.obj === 'rock') drawRock(cx, cy);
+        else if (t.obj === 'iron') drawIron(cx, cy);
+        else if (t.obj === 'coal') drawCoal(cx, cy);
+      }
+    }
+    while (ei < ents.length) ents[ei++].draw();
+
+    // частицы
+    for (const p of particles) {
+      const px = (p.x - cam.x) * TS + W / 2;
+      const py = (p.y - cam.y) * TH + H / 2 - p.h;
+      ctx.fillStyle = p.c;
+      ctx.fillRect(px - 2 * S, py - 2 * S, 4 * S, 4 * S);
+    }
+    drawDaylight();
+
+    // всплывающий текст
+    ctx.font = 'bold 15px sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (const f of floaters) {
+      const fx = (f.x - cam.x) * TS + W / 2;
+      const fy = (f.y - cam.y) * TH + H / 2 - 30 * S - f.t * 40;
+      ctx.globalAlpha = Math.max(0, 1 - f.t / 1.2);
+      const tw = ctx.measureText(f.text).width, ix = f.item ? 24 : 0;
+      const left = fx - (tw + ix) / 2;
+      ctx.textAlign = 'left';
+      ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.strokeText(f.text, left + ix, fy);
+      ctx.fillStyle = '#fff'; ctx.fillText(f.text, left + ix, fy);
+      if (f.item) drawItemIcon(f.item, left + 10, fy, 22);
+      ctx.globalAlpha = 1;
+    }
+
+    drawUI(time);
+  }
+
+  function drawUI(time) {
+    drawHurt(time);
+    // джойстик
+    if (joy.active) {
+      ctx.fillStyle = 'rgba(255,255,255,0.15)';
+      ctx.beginPath(); ctx.arc(joy.ox, joy.oy, JR, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 2; ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.5)';
+      ctx.beginPath(); ctx.arc(joy.x, joy.y, 24, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // панель: снизу руки + 3 ячейки, справа ещё 2 (под кнопкой крафта)
+    const tool = toolInfo();
+    if (BUILD.on) drawBuildPanel(time);
+    (BUILD.on ? [] : UI.hot).forEach((s, i) => {
+      const sel = i === selected, it = i > 0 ? quickAt(i - 1) : null;
+      ctx.fillStyle = sel ? 'rgba(20,20,20,0.75)' : 'rgba(20,20,20,0.5)';
+      ctx.beginPath(); ctx.roundRect(s.x, s.y, s.w, s.h, 10); ctx.fill();
+      ctx.strokeStyle = sel ? '#ffffff' : 'rgba(255,255,255,0.3)';
+      ctx.lineWidth = sel ? 3 : 1.5;
+      ctx.stroke();
+      if (i === 0) drawHandIcon(s.x + s.w / 2, s.y + s.h / 2 + 3, 30);
+      else if (it) {
+        drawItemIcon(it.item, s.x + s.w / 2, s.y + s.h / 2 + 1, 34);
+        if (it.n > 1) {
+          ctx.font = 'bold 12px sans-serif'; ctx.textAlign = 'right'; ctx.textBaseline = 'alphabetic';
+          ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.85)'; ctx.lineJoin = 'round';
+          ctx.strokeText(it.n, s.x + s.w - 5, s.y + s.h - 5);
+          ctx.fillStyle = '#fff'; ctx.fillText(it.n, s.x + s.w - 5, s.y + s.h - 5);
+        }
+      }
+      ctx.fillStyle = 'rgba(255,255,255,0.6)';
+      ctx.font = '11px sans-serif';
+      ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      ctx.fillText(i + 1, s.x + 5, s.y + 4);
+    });
+    // название предмета в руке
+    ctx.font = 'bold 13px sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+    ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+    const nameY = BUILD.on ? -99 : UI.slots[0].y - 5;
+    ctx.strokeText(tool.name, W / 2, nameY);
+    ctx.fillStyle = '#fff';
+    ctx.fillText(tool.name, W / 2, nameY);
+
+    // кнопка действия (оранжевая = можно добывать, серая = нечего добывать)
+    const b = UI.btn;
+    const ready = !!target;
+    const pressed = act.held && ready;
+    ctx.fillStyle = ready ? (pressed ? '#c9741a' : '#f0922e') : 'rgba(70,70,70,0.6)';
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r * (pressed ? 0.94 : 1), 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = ready ? '#fff' : 'rgba(255,255,255,0.35)';
+    ctx.lineWidth = 3; ctx.stroke();
+    ctx.globalAlpha = ready ? 1 : 0.5;
+    if (BUILD.on) drawPieceIcon(BUILD.sel, BUILD.mat, b.x, b.y + 1, 38);
+    else if (!tool.item) drawToolIcon('hand', b.x, b.y + 2, 38);
+    else if (tool.shape) drawToolIcon(tool.shape, b.x, b.y + 2, 38, tool.head);
+    else drawItemIcon(tool.item, b.x, b.y + 2, 38);
+    ctx.globalAlpha = 1;
+
+    // координаты
+    ctx.font = '14px sans-serif';
+    ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillRect(8, 8, 120, 24);
+    ctx.fillStyle = '#fff';
+    ctx.fillText('X: ' + Math.floor(hero.x) + '  Y: ' + Math.floor(hero.y), 14, 13);
+
+    // часы: день, время и значок солнца или луны
+    {
+      const hrs = (5 + clock.t * 24) % 24, hh = Math.floor(hrs), mm = Math.floor((hrs - hh) * 6) * 10;
+      const label = 'День ' + clock.day + '  ' + String(hh).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.fillRect(8, 36, 150, 24);
+      const night = clock.t > 0.55 && clock.t < 0.97;
+      const ix = 22, iy = 48;
+      if (!night) {                                          // солнце
+        ctx.strokeStyle = '#ffd24a'; ctx.lineWidth = 2; ctx.lineCap = 'round';
+        ctx.beginPath();
+        for (let i = 0; i < 8; i++) {
+          const a = i * Math.PI / 4;
+          ctx.moveTo(ix + Math.cos(a) * 7, iy + Math.sin(a) * 7); ctx.lineTo(ix + Math.cos(a) * 9.5, iy + Math.sin(a) * 9.5);
+        }
+        ctx.stroke();
+        ctx.fillStyle = '#ffd24a';
+        ctx.beginPath(); ctx.arc(ix, iy, 5, 0, Math.PI * 2); ctx.fill();
+      } else {                                               // месяц
+        ctx.save();
+        ctx.beginPath(); ctx.arc(ix, iy, 7, 0, Math.PI * 2); ctx.clip();
+        ctx.fillStyle = '#e8ecf8';
+        ctx.beginPath(); ctx.rect(ix - 8, iy - 8, 16, 16); ctx.arc(ix + 3.5, iy - 2.5, 6, 0, Math.PI * 2);
+        ctx.fill('evenodd');
+        ctx.restore();
+      }
+      ctx.font = '14px sans-serif'; ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      ctx.fillText(label, 38, 41);
+    }
+
+    // кнопка рюкзака
+    const g = UI.bag;
+    ctx.fillStyle = invOpen ? 'rgba(20,20,20,0.85)' : 'rgba(20,20,20,0.55)';
+    ctx.beginPath(); ctx.roundRect(g.x, g.y, g.w, g.h, 12); ctx.fill();
+    ctx.strokeStyle = invOpen ? '#fff' : 'rgba(255,255,255,0.4)'; ctx.lineWidth = invOpen ? 3 : 1.5; ctx.stroke();
+    drawBackpack(g.x + g.w / 2, g.y + g.h / 2 + 1, 30);
+
+    // кнопка настроек
+    const gb = UI.gear, gOn = scr === 'settings' || scr === 'controls';
+    ctx.fillStyle = gOn ? 'rgba(20,20,20,0.85)' : 'rgba(20,20,20,0.55)';
+    ctx.beginPath(); ctx.roundRect(gb.x, gb.y, gb.w, gb.h, 12); ctx.fill();
+    ctx.strokeStyle = gOn ? '#fff' : 'rgba(255,255,255,0.4)'; ctx.lineWidth = gOn ? 3 : 1.5; ctx.stroke();
+    drawGear(gb.x + gb.w / 2, gb.y + gb.h / 2, 30);
+
+    // кнопка крафта (под рюкзаком): пила и молоток
+    const cb = UI.craft, cOn = scr === 'craft';
+    ctx.fillStyle = cOn ? 'rgba(20,20,20,0.85)' : 'rgba(20,20,20,0.55)';
+    ctx.beginPath(); ctx.roundRect(cb.x, cb.y, cb.w, cb.h, 12); ctx.fill();
+    ctx.strokeStyle = cOn ? '#fff' : 'rgba(255,255,255,0.4)'; ctx.lineWidth = cOn ? 3 : 1.5; ctx.stroke();
+    drawCraftIcon(cb.x + cb.w / 2, cb.y + cb.h / 2, 34);
+
+    // кнопка стройки (под крафтом): домик
+    const bb = UI.build;
+    ctx.fillStyle = BUILD.on ? 'rgba(240,146,46,0.9)' : 'rgba(20,20,20,0.55)';
+    ctx.beginPath(); ctx.roundRect(bb.x, bb.y, bb.w, bb.h, 12); ctx.fill();
+    ctx.strokeStyle = BUILD.on ? '#fff' : 'rgba(255,255,255,0.4)'; ctx.lineWidth = BUILD.on ? 3 : 1.5; ctx.stroke();
+    drawHouseIcon(bb.x + bb.w / 2, bb.y + bb.h / 2 + 1, 32);
+
+    drawStats(time);
+
+    // окно рюкзака
+    if (invOpen) drawBag();
+
+    if (scr) drawSettings();
+    if (dead) drawDeath();
+
+    // подсказка на старте
+    if (!invOpen && !scr && !dead) {
+      if (BUILD.on) { if (BUILD.built === 0) drawHint('Выбери деталь внизу и тапни по клетке рядом с собой. Ходить можно джойстиком'); }
+      else if (Math.abs(hero.x) < 3 && Math.abs(hero.y) < 3 && totalItems() === 0) drawHint('Выбери топор или кирку внизу, встань у объекта и жми кнопку');
+    }
+  }
+
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
